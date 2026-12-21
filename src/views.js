@@ -47,9 +47,9 @@ form:not(:has([name=mode][value=custom]:checked)) .custom{display:none}form:not(
 
 const page = (title, body, current) => `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css?v=3"><link rel="icon" href="data:,"></head><body>
-${current ? `<header><b>Báo số dư</b>${[['/', 'Giao dịch'], ['/chats', 'Chat nhận tin'], ['/accounts', 'Tài khoản ngân hàng'], ['/status', 'Kết nối']]
+${current ? `<header><b>Báo số dư</b>${[['/', 'Giao dịch'], ['/chats', 'Chat nhận tin'], ['/accounts', 'Tài khoản ngân hàng'], ['/bots', 'Bot Telegram'], ['/sepay', 'Tài khoản SePay'], ['/status', 'Kết nối']]
     .map(([h, t]) => `<a href="${h}"${h === current ? ' aria-current="page"' : ''}>${t}</a>`).join('')}<form method="post" action="/logout"><button class="plain">Đăng xuất</button></form></header>` : ''}
-<main>${body}</main>${current === '/chats' ? '<script src="/app.js?v=2"></script>' : ''}</body></html>`;
+<main>${body}</main>${current === '/chats' || current === '/bots' || current === '/sepay' ? '<script src="/app.js?v=3"></script>' : ''}</body></html>`;
 
 const option = (v, text, cur) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(text)}</option>`;
 const time = (ms) => esc(viDate(vnTime(ms)));
@@ -95,14 +95,17 @@ ${all.map((a) => `<label class="check"><input type="checkbox" name="account" val
 </div></details><div class="mute">Đặt tên hoặc thêm tài khoản ở trang <a href="/accounts">Tài khoản ngân hàng</a>.</div>`;
 }
 
-function chatCard(c, { accounts, preview, notice }) {
+const botName = (b) => (b.username ? `@${b.username}` : `Bot ${b.hint}`);
+const botPicker = (bots, current) => `<label>Bot gửi tin<select name="bot_id">${bots.map((b) => option(String(b.id), botName(b), String(current ?? bots[0].id))).join('')}</select></label>`;
+
+function chatCard(c, { accounts, bots, preview, notice }) {
   const custom = c.custom ?? !!c.template;
   return `<form class="card chat" method="post" action="/chats"><input type="hidden" name="id" value="${esc(c.id)}">
 ${notice ? `<p class="note${notice.bad ? ' bad' : ''}" role="${notice.bad ? 'alert' : 'status'}">${esc(notice.text)}</p>` : ''}
 <b>${esc(c.name || c.title)}</b> <span class="mute">${kindName(c.kind)}${c.name ? ` · trên Telegram: ${esc(c.title)}` : ''}</span>
 ${c.approved ? '' : '<div class="out">Chưa nhận thông báo</div>'}${c.failed ? `<div class="out">${c.failed} tin gửi lỗi, xem trang <a href="/status">Kết nối</a></div>` : ''}
 <div class="fields"><label>Tên hiển thị<input name="name" value="${esc(c.name || c.title)}" maxlength="100"></label>
-<label>ID chat<input name="new_id" value="${esc(c.new_id ?? c.id)}" required></label><button name="action" value="test">Kiểm tra và gửi tin mẫu</button></div>
+<label>ID chat<input name="new_id" value="${esc(c.new_id ?? c.chat_id)}" required></label>${botPicker(bots, c.bot_id)}<button name="action" value="test">Kiểm tra và gửi tin mẫu</button></div>
 <div class="fields"><label class="check"><input type="checkbox" name="approved"${c.approved ? ' checked' : ''}>Cho phép nhận thông báo</label>
 <label class="check"><input type="checkbox" name="show_balance"${c.show_balance ? ' checked' : ''}>Hiện số dư</label></div>
 <fieldset><legend>Tài khoản được báo</legend>${accountPicker(c, accounts)}</fieldset>
@@ -120,21 +123,21 @@ ${esc(custom ? c.template : PRESETS[0][1])}</textarea><div class="mute">Dòng n�
 <div class="fields"><button class="main" name="action" value="save">Lưu</button><button class="plain" name="action" value="delete" formnovalidate data-confirm="Xóa chat này và mọi cài đặt của nó?">Xóa chat</button></div></form>`;
 }
 
-export function chats({ chats: list, accounts, bot, done, draft, notice, adding, preview }) {
+export function chats({ chats: list, accounts, bots, done, draft, notice, adding, preview }) {
   const messages = { save: 'Đã lưu cài đặt.', delete: 'Đã xóa chat.', add: 'Đã thêm chat. Chọn tài khoản, bật "Cho phép nhận thông báo" rồi bấm Lưu.' };
-  const handle = bot.username ? `<a href="https://t.me/${esc(bot.username)}">@${esc(bot.username)}</a>` : 'bot';
+  const handle = bots.filter((b) => b.username).map((b) => `<a href="https://t.me/${esc(b.username)}">@${esc(b.username)}</a>`).join(', ') || 'bot';
   const top = notice && !notice.chat ? notice : Object.hasOwn(messages, done || '') ? { text: messages[done] } : null;
   return page('Chat nhận tin', `<h1>Chat nhận tin</h1>${top ? `<p class="note${top.bad ? ' bad' : ''}" role="${top.bad ? 'alert' : 'status'}">${esc(top.text)}</p>` : ''}
 <p>Nhắn <code>/start</code> cho ${handle}, hoặc thêm bot vào nhóm hay kênh. Chat sẽ hiện ở đây để bạn duyệt.</p>
-${list.map((c) => chatCard(draft?.id === c.id ? { ...draft, failed: c.failed } : c, { accounts, preview, notice: notice?.chat === c.id ? notice : null })).join('') || '<div class="card">Chưa có chat nào.</div>'}
-<h2>Thêm chat bằng ID</h2><form class="card" method="post" action="/chats"><div class="fields"><label>ID chat<input name="new_id" required placeholder="-100xxxxxxxxxx" value="${esc(adding?.id)}"></label>
-<label>Tên hiển thị<input name="name" maxlength="100" placeholder="Trống là tên trên Telegram" value="${esc(adding?.name)}"></label><button class="main" name="action" value="add">Kiểm tra và thêm</button></div>
-<div class="mute">Bot phải có sẵn trong nhóm. Gõ <code>/id</code> trong nhóm để xem ID.</div></form>`, '/chats');
+${list.map((c) => chatCard(draft?.id === c.id ? { ...draft, failed: c.failed } : c, { accounts, bots, preview, notice: notice?.chat === c.id ? notice : null })).join('') || '<div class="card">Chưa có chat nào.</div>'}
+<h2>Thêm chat bằng ID</h2>${bots.length ? `<form class="card" method="post" action="/chats"><div class="fields"><label>ID chat<input name="new_id" required placeholder="-100xxxxxxxxxx" value="${esc(adding?.id)}"></label>
+<label>Tên hiển thị<input name="name" maxlength="100" placeholder="Trống là tên trên Telegram" value="${esc(adding?.name)}"></label>${botPicker(bots, adding?.bot_id)}<button class="main" name="action" value="add">Kiểm tra và thêm</button></div>
+<div class="mute">Bot phải có sẵn trong nhóm. Gõ <code>/id</code> trong nhóm để xem ID.</div></form>` : '<div class="card">Chưa có bot. Thêm bot ở trang <a href="/bots">Bot Telegram</a> trước.</div>'}`, '/chats');
 }
 
 function accountCard(a) {
   return `<form class="card" method="post" action="/accounts"><input type="hidden" name="number" value="${esc(a.number)}">
-<b>${esc(a.name || 'Chưa có tên')}</b> <span class="mute">${esc([a.number, a.bank_full || a.bank, a.virtual ? 'Tài khoản ảo' : ''].filter(Boolean).join(' · '))}</span>
+<b>${esc(a.name || 'Chưa có tên')}</b> <span class="mute">${esc([a.number, a.bank_full || a.bank, a.virtual ? 'Tài khoản ảo' : '', a.linked ? a.source : ''].filter(Boolean).join(' · '))}</span>
 ${a.linked ? `<dl class="facts"><dt>Trạng thái</dt><dd class="${a.active ? 'in' : 'out'}">${a.active ? 'Đang hoạt động' : 'Tạm khóa'}</dd>
 <dt>Chủ tài khoản</dt><dd>${esc(a.holder || 'SePay không có tên')}</dd>${a.label ? `<dt>Tên gợi nhớ</dt><dd>${esc(a.label)}</dd>` : ''}
 <dt>Số dư trên SePay</dt><dd>${a.balance ? money(a.balance) : 'Không có'}</dd><dt>Giao dịch gần nhất</dt><dd>${a.last_transaction ? esc(viDate(a.last_transaction)) : 'Chưa có'}</dd></dl>` : ''}
@@ -149,19 +152,57 @@ export function accounts({ accounts: list, sync, done }) {
 ${sync.error ? `<p class="note bad" role="alert">${esc(sync.error)}</p>` : ''}
 <h2>Đang liên kết với SePay</h2>
 ${sync.enabled ? `<form class="row" method="post" action="/accounts"><span class="mute">${sync.at ? `Cập nhật lúc ${time(sync.at)}, tự làm mới mỗi 30 phút` : 'Chưa cập nhật được'}</span><button name="action" value="sync">Cập nhật từ SePay</button></form>${linked.map(accountCard).join('') || '<div class="card">SePay chưa trả về tài khoản nào.</div>'}`
-    : `<div class="card">Để lấy tên chủ tài khoản từ SePay, cần một API Token. Webhook không gửi kèm tên.<ol><li>Trên my.sepay.vn, vào Cấu hình Công ty, API Access, bấm Thêm API.</li><li>Dán token vào dòng <code>SEPAY_API_TOKEN=</code> trong file <code>.env</code> trên VPS.</li><li>Khởi động lại bot.</li></ol></div>${linked.map(accountCard).join('')}`}
+    : `<div class="card">Để lấy tên chủ tài khoản từ SePay, cần một API Token. Thêm token ở trang <a href="/sepay">Tài khoản SePay</a>.</div>${linked.map(accountCard).join('')}`}
 ${others.length ? `<h2>${sync.at ? 'Không có trong danh sách SePay' : 'Từ giao dịch và tự thêm'}</h2>${others.map(accountCard).join('')}` : ''}
 <h2>Thêm tài khoản thủ công</h2><form class="card" method="post" action="/accounts"><div class="fields"><label>Số tài khoản<input name="number" required maxlength="40"></label><label>Tên tài khoản<input name="name" maxlength="100"></label><label>Ngân hàng<input name="bank" maxlength="50"></label><button class="main" name="action" value="save">Thêm</button></div></form>`, '/accounts');
 }
 
-export function status({ config, webhook, bot, problems }) {
-  return page('Kết nối', `<h1>Kết nối</h1><div class="card"><dl>
-<dt>URL webhook</dt><dd><code>${esc(config.publicUrl)}/webhook/sepay</code></dd>
-<dt>Kiểu xác thực</dt><dd>${config.webhookSecret ? 'HMAC-SHA256' : 'API Key'}</dd>
-<dt>Webhook gần nhất</dt><dd>${webhook.lastOk ? `${time(webhook.lastOk.at)}, ${webhook.lastOk.id ? `giao dịch ${webhook.lastOk.id}` : 'gửi thử'}` : 'Chưa nhận từ khi khởi động'}</dd>
-${webhook.lastError ? `<dt>Bị từ chối gần nhất</dt><dd class="out">${time(webhook.lastError.at)}: ${esc(webhook.lastError.reason)}</dd>` : ''}
-<dt>Bot Telegram</dt><dd>${bot.error ? `<span class="out">${esc(bot.error)}</span>` : bot.username ? `@${esc(bot.username)} đang hoạt động` : 'Đang kết nối'}</dd></dl></div>
-<h2>Cách gắn webhook trên SePay</h2><div class="card">Trên my.sepay.vn, tạo webhook với URL ở trên, kiểu dữ liệu <code>application/json</code>, xác thực <b>${config.webhookSecret ? 'HMAC-SHA256' : 'API Key'}</b>, và bật tự động gửi lại khi máy chủ trả lỗi. Sau đó bấm Gửi thử.</div>
+const botStatus = (b) => (b.error ? `<span class="out">${esc(b.error)}</span>` : b.connected ? '<span class="in">Đang hoạt động</span>' : 'Đang kết nối');
+
+export function bots({ bots: list, done, error: problem }) {
+  const messages = { add: 'Đã thêm bot.', replace: 'Đã đổi token.', delete: 'Đã xóa bot.' };
+  const tokenField = '<label>Token từ @BotFather<input type="password" name="token" required autocomplete="off" placeholder="123456789:AAE..."></label>';
+  return page('Bot Telegram', `<h1>Bot Telegram</h1>${problem ? `<p class="note bad" role="alert">${esc(problem)}</p>` : Object.hasOwn(messages, done || '') ? `<p class="note" role="status">${messages[done]}</p>` : ''}
+<p>Mỗi bot cần một token riêng từ <a href="https://t.me/BotFather">@BotFather</a>. Không dùng token của bot đang chạy ở chương trình khác, vì cả hai sẽ mất tin.</p>
+${list.map((b) => `<div class="card"><b>${b.username ? `<a href="https://t.me/${esc(b.username)}">@${esc(b.username)}</a>` : 'Chưa rõ tên'}</b> <span class="mute">${esc(b.hint)} · ${b.chats} chat</span><div>${botStatus(b)}</div>
+<form class="fields" method="post" action="/bots" autocomplete="off"><input type="hidden" name="id" value="${b.id}">${tokenField}<button name="action" value="replace">Đổi token</button>
+<button class="plain" name="action" value="delete" formnovalidate data-confirm="Xóa bot này cùng ${b.chats} chat và cài đặt của chúng?">Xóa bot</button></form></div>`).join('') || '<div class="card">Chưa có bot nào.</div>'}
+<h2>Thêm bot</h2><form class="card" method="post" action="/bots" autocomplete="off"><div class="fields">${tokenField}<button class="main" name="action" value="add">Kiểm tra và thêm</button></div></form>
+<p class="mute">Đổi sang token của bot khác thì các chat được giữ lại, nhưng bạn phải thêm bot mới vào nhóm, còn chat cá nhân phải nhắn /start cho bot mới.</p>`, '/bots');
+}
+
+const authName = { hmac: 'HMAC-SHA256', apikey: 'API Key' };
+// SePay không có API liên kết ngân hàng hay đổi gói cho tài khoản my.sepay.vn, nên chỉ mở đúng trang.
+const sepayLinks = [['bankaccount/connect', 'Liên kết ngân hàng mới'], ['company/plans', 'Gói dịch vụ'], ['invoices', 'Hóa đơn và thanh toán']]
+  .map(([path, text]) => `<a href="https://my.sepay.vn/${path}" target="_blank" rel="noopener noreferrer">${text}</a>`).join(' · ');
+const webhookFacts = (w) => `<dt>Webhook gần nhất</dt><dd>${w.lastOk ? `${time(w.lastOk.at)}, ${w.lastOk.id ? `giao dịch ${w.lastOk.id}` : 'gửi thử'}` : 'Chưa nhận từ khi khởi động'}</dd>
+${w.lastError ? `<dt>Bị từ chối gần nhất</dt><dd class="out">${time(w.lastError.at)}: ${esc(w.lastError.reason)}</dd>` : ''}`;
+
+export function sepay({ sources: list, publicUrl, done, error: problem }) {
+  const messages = { add: 'Đã thêm tài khoản SePay. Chép URL webhook bên dưới sang SePay.', save: 'Đã lưu.', delete: 'Đã xóa tài khoản SePay.' };
+  const fields = (x) => `<div class="fields"><label>Tên gợi nhớ<input name="name" required maxlength="60" value="${esc(x?.name)}" placeholder="Ví dụ: SePay công ty B"></label>
+<label>Kiểu xác thực<select name="auth">${option('hmac', authName.hmac, x?.auth)}${option('apikey', authName.apikey, x?.auth)}</select></label>
+<label>${x?.auth ? 'Khóa mới' : 'Khóa xác thực'}<input type="password" name="secret" autocomplete="off" placeholder="${x?.auth ? 'Trống là giữ nguyên' : 'Có thể điền sau'}"></label>
+<label>API Token<input type="password" name="api_token" autocomplete="off" placeholder="${x?.has_token ? 'Trống là giữ nguyên' : 'Không bắt buộc'}"></label></div>`;
+  return page('Tài khoản SePay', `<h1>Tài khoản SePay</h1>${problem ? `<p class="note bad" role="alert">${esc(problem)}</p>` : Object.hasOwn(messages, done || '') ? `<p class="note" role="status">${messages[done]}</p>` : ''}
+<p>Mỗi tài khoản SePay có một URL webhook riêng. Chat đang để "Tất cả tài khoản" sẽ nhận tin từ mọi tài khoản SePay ở đây.</p>
+<p class="mute">Các liên kết "Trên SePay" mở theo tài khoản SePay đang đăng nhập trong trình duyệt. Hãy đăng nhập đúng tài khoản trước khi thao tác.</p>
+${list.map((x) => `<form class="card" method="post" action="/sepay" autocomplete="off"><input type="hidden" name="id" value="${x.id}"><b>${esc(x.name)}</b>
+<dl class="facts"><dt>URL webhook</dt><dd><code>${esc(publicUrl)}/webhook/sepay${x.path ? `/${esc(x.path)}` : ''}</code></dd>
+<dt>Xác thực</dt><dd${x.auth ? '' : ' class="out"'}>${authName[x.auth] || 'Chưa có khóa, mọi webhook đang bị từ chối'}</dd>${webhookFacts(x.webhook)}
+<dt>API Token</dt><dd>${!x.has_token ? 'Chưa có, nên không lấy được tên chủ tài khoản' : x.sync.error ? `<span class="out">${esc(x.sync.error)}</span>` : x.sync.at ? `Đang dùng, cập nhật lúc ${time(x.sync.at)}` : 'Đang kết nối'}</dd>
+<dt>Trên SePay</dt><dd>${sepayLinks}</dd></dl>
+${fields(x)}${x.has_token ? '<label class="check"><input type="checkbox" name="drop_token">Bỏ API Token đang dùng</label>' : ''}
+<div class="fields"><button class="main" name="action" value="save">Lưu</button><button class="plain" name="action" value="delete" formnovalidate data-confirm="Xóa tài khoản SePay này? URL webhook của nó sẽ ngừng nhận, giao dịch cũ vẫn giữ lại.">Xóa</button></div></form>`).join('') || '<div class="card">Chưa có tài khoản SePay nào.</div>'}
+<h2>Thêm tài khoản SePay</h2><form class="card" method="post" action="/sepay" autocomplete="off">${fields()}<button class="main" name="action" value="add">Thêm</button></form>
+<h2>Cách gắn webhook</h2><div class="card"><ol><li>Thêm tài khoản ở trên để có URL webhook.</li><li>Trên my.sepay.vn, đăng nhập đúng tài khoản SePay đó, tạo webhook với URL vừa có, kiểu dữ liệu <code>application/json</code>, xác thực HMAC-SHA256 hoặc API Key, và bật tự động gửi lại.</li>
+<li>Chép khóa của webhook về ô Khóa xác thực ở đây, bấm Lưu.</li><li>Bấm Gửi thử trên SePay rồi tải lại trang này để xem kết quả.</li></ol>
+<p>API Token dùng để lấy tên chủ tài khoản, tạo ở Cấu hình Công ty, API Access.</p></div>`, '/sepay');
+}
+
+export function status({ sources: list, bots: botList, problems }) {
+  return page('Kết nối', `<h1>Kết nối</h1>${list.map((x) => `<div class="card"><b>${esc(x.name)}</b><dl class="facts">${webhookFacts(x.webhook)}</dl></div>`).join('') || '<div class="card">Chưa có tài khoản SePay. Thêm ở trang <a href="/sepay">Tài khoản SePay</a>.</div>'}
+<h2>Bot Telegram</h2><div class="card">${botList.map((b) => `<div>${esc(botName(b))}: ${botStatus(b)}</div>`).join('') || 'Chưa có bot'}</div>
 <h2>Tin chưa gửi được</h2>${problems.length ? `<div class="card scroll"><table><thead><tr><th>Thời gian</th><th>Chat</th><th>Trạng thái</th><th>Lỗi</th></tr></thead><tbody>${problems.map((p) => `<tr><td class="nowrap">${time(p.created_at)}</td><td>${esc(p.title)}</td><td class="nowrap">${p.status === 'failed' ? 'Đã dừng' : `Sẽ thử lại (${p.attempts})`}</td><td>${esc(p.error)}</td></tr>`).join('')}</tbody></table></div>
 <form method="post" action="/retry"><button>Gửi lại các tin đã dừng</button></form>` : '<div class="card">Không có.</div>'}`, '/status');
 }

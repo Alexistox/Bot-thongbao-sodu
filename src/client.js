@@ -1,4 +1,8 @@
-// Tiện ích cho trang Chat nhận tin. Các form vẫn lưu được khi trình duyệt tắt JavaScript.
+// Tiện ích cho trang Chat nhận tin và Bot Telegram. Các form vẫn lưu được khi trình duyệt tắt JavaScript.
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-confirm]');
+  if (b && !confirm(b.dataset.confirm)) e.preventDefault();
+});
 for (const form of document.querySelectorAll('form.chat')) {
   const area = form.elements.template;
   const bubble = form.querySelector('.bubble');
@@ -45,7 +49,6 @@ for (const form of document.querySelectorAll('form.chat')) {
     if (!b) return;
     if (b.dataset.preset) { area.value = b.dataset.preset; refresh(); }
     if (b.dataset.wrap) insert(`<${b.dataset.wrap}>`, `</${b.dataset.wrap}>`);
-    if (b.dataset.confirm && !confirm(b.dataset.confirm)) e.preventDefault();
   });
   // Phím Enter trong ô nhập phải lưu, không kích hoạt nút gửi thử đứng trước.
   form.addEventListener('keydown', (e) => {

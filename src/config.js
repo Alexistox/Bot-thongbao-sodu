@@ -14,8 +14,6 @@ export function loadConfig(env = process.env) {
   const errors = [];
   if (!/^https?:\/\/[^/]+$/.test(config.publicUrl)) errors.push('PUBLIC_URL phải có dạng https://ten-mien (không kèm đường dẫn)');
   if (config.adminPassword.length < 12) errors.push('ADMIN_PASSWORD phải có ít nhất 12 ký tự');
-  if (!config.botToken) errors.push('Thiếu TELEGRAM_BOT_TOKEN');
-  if (!config.webhookSecret && !config.apiKey) errors.push('Cần SEPAY_WEBHOOK_SECRET hoặc SEPAY_API_KEY');
   if (!Number.isInteger(config.port)) errors.push('PORT không hợp lệ');
   if (!(config.maxSkew > 0)) errors.push('SEPAY_MAX_SKEW không hợp lệ');
   if (errors.length) throw new Error('Cấu hình chưa đúng:\n- ' + errors.join('\n- '));

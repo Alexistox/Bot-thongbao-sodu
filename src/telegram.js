@@ -1,4 +1,4 @@
-import { matches, accountList } from './db.js';
+import { matches, accountList, chatKey } from './db.js';
 import { esc, money, signed, viDate, vnTime } from './format.js';
 
 const MAX_ATTEMPTS = 20;
@@ -8,10 +8,11 @@ const sleep = (ms, signal) => new Promise((r) => {
   signal?.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true });
 });
 
-export function createBot({ token, store, publicUrl = '', apiBase = 'https://api.telegram.org', log = console }) {
+export function createBot({ token, store, botId, username = '', publicUrl = '', apiBase = 'https://api.telegram.org', log = console }) {
   const stop = new AbortController();
-  const state = { username: '', error: '' };
-  let pausedUntil = 0, draining = null, timer;
+  const state = { username, connected: false, error: '' };
+  let pausedUntil = 0, draining = null, polling = null, timer;
+  const key = (chatId) => chatKey(botId, chatId);
 
   async function call(method, body = {}, timeout = 15000) {
     let res, data;
@@ -31,23 +32,23 @@ export function createBot({ token, store, publicUrl = '', apiBase = 'https://api
   const send = (chatId, text) => call('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
 
   async function drainOnce() {
-    for (let rows; !stop.signal.aborted && Date.now() >= pausedUntil && (rows = store.due(Date.now())).length;) {
+    for (let rows; !stop.signal.aborted && Date.now() >= pausedUntil && (rows = store.due(botId, Date.now())).length;) {
       for (const m of rows) {
         if (stop.signal.aborted) return;
         try {
-          await send(m.chat_id, m.text);
+          await send(m.target, m.text);
           store.markSent(m.id);
         } catch (e) {
           if (stop.signal.aborted) return;
           if (e.params?.migrate_to_chat_id) {
-            store.migrateChat(m.chat_id, e.params.migrate_to_chat_id);
+            store.migrateChat(botId, m.target, e.params.migrate_to_chat_id);
             break; // chat_id trong các dòng đã đọc không còn đúng, đọc lại hàng đợi
           }
           if (e.code === 429) {
             pausedUntil = Date.now() + (e.params.retry_after || 5) * 1000;
             return;
           }
-          log.error(`[telegram] gửi tới ${m.chat_id} lỗi: ${e.message}`);
+          log.error(`[telegram] gửi tới ${m.target} lỗi: ${e.message}`);
           if (e.code === 400 || e.code === 403 || m.attempts + 1 >= MAX_ATTEMPTS) store.markFailed(m.id, e.message);
           else store.markRetry(m.id, e.message, Date.now() + Math.min(5000 * 2 ** m.attempts, 3600e3));
         }
@@ -105,22 +106,22 @@ export function createBot({ token, store, publicUrl = '', apiBase = 'https://api
     if (!c) return;
     const title = chatTitle(c);
     if (member) {
-      if (['left', 'kicked'].includes(member.new_chat_member.status)) store.blockChat(c.id);
-      else if (c.type !== 'private') store.registerChat(c.id, title, c.type);
+      if (['left', 'kicked'].includes(member.new_chat_member.status)) store.blockChat(key(c.id));
+      else if (c.type !== 'private') store.registerChat(botId, c.id, title, c.type);
       return;
     }
-    if (msg.migrate_to_chat_id) return store.migrateChat(c.id, msg.migrate_to_chat_id);
+    if (msg.migrate_to_chat_id) return store.migrateChat(botId, c.id, msg.migrate_to_chat_id);
     const m = /^\/([a-z]+)(?:@(\w+))?(?:\s|$)/i.exec(msg.text || '');
     if (!m || (m[2] && m[2].toLowerCase() !== state.username.toLowerCase())) return;
     const command = m[1].toLowerCase();
     if (command === 'id') return send(c.id, `Chat ID: <code>${c.id}</code>`);
-    const chat = store.chat(c.id);
+    const chat = store.chat(key(c.id));
     if (chat?.approved) {
       const text = answer(command, chat);
       return text && send(c.id, text);
     }
     if (command !== 'start') return;
-    if (!store.registerChat(c.id, title, c.type)) return;
+    if (!store.registerChat(botId, c.id, title, c.type)) return;
     return send(c.id, `⏳ Đã ghi nhận chat <code>${c.id}</code>.\nQuản trị viên cần duyệt trên website${publicUrl ? ` (${esc(publicUrl)}/chats)` : ''} thì chat mới nhận được thông báo.`);
   }
 
@@ -128,32 +129,37 @@ export function createBot({ token, store, publicUrl = '', apiBase = 'https://api
     let offset = 0;
     while (!stop.signal.aborted) {
       try {
-        if (!state.username) {
+        if (!state.connected) {
           state.username = (await call('getMe')).username;
+          store.setBotUsername(botId, state.username);
+          state.connected = true;
           await call('setMyCommands', { commands: HELP.split('\n').map((l) => { const [c, d] = l.split(' - '); return { command: c.slice(1), description: d }; }) });
           log.log(`[telegram] bot @${state.username} đã sẵn sàng`);
         }
         const updates = await call('getUpdates', { offset, timeout: 25, allowed_updates: ['message', 'channel_post', 'my_chat_member'] }, 40000);
         state.error = '';
         for (const u of updates) {
+          if (stop.signal.aborted) return;
           offset = u.update_id + 1;
           try { await handleUpdate(u); } catch (e) { log.error('[telegram] xử lý lệnh lỗi:', e.message); }
         }
       } catch (e) {
         if (stop.signal.aborted) return;
-        if (state.error !== e.message) log.error('[telegram]', e.message);
-        state.error = e.message;
+        const reason = e.code === 401 ? 'Token không đúng hoặc đã bị thu hồi.'
+          : e.code === 409 ? 'Một chương trình khác đang dùng token này. Mỗi bot chỉ chạy được ở một nơi.' : e.message;
+        if (state.error !== reason) log.error(`[telegram] bot ${state.username || botId}:`, reason);
+        state.error = reason;
         await sleep((e.params?.retry_after || 5) * 1000, stop.signal);
       }
     }
   }
 
   return {
-    state, drain, handleUpdate, lookup, send,
+    state, drain, handleUpdate, lookup, send, call,
     start() {
-      poll();
+      polling = poll();
       timer = setInterval(drain, 1000);
     },
-    async stop() { clearInterval(timer); stop.abort(); await draining; },
+    async stop() { clearInterval(timer); stop.abort(); await Promise.all([draining, polling]); },
   };
 }

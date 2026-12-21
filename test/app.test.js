@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { openStore } from '../src/db.js';
-import { createBot } from '../src/telegram.js';
-import { createAccountSync } from '../src/sepay-api.js';
+import { chatKey, openStore } from '../src/db.js';
+import { createBots } from '../src/bots.js';
+import { createSources } from '../src/sources.js';
 import { createApp } from '../src/web.js';
 import { loadConfig } from '../src/config.js';
 import { PRESETS, renderTemplate, templateError } from '../src/template.js';
@@ -14,6 +14,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+const K = (id, bot = 1) => chatKey(bot, id);
 const quiet = { log() {}, error() {} };
 const SECRET = 'bi-mat';
 const payload = (o = {}) => ({
@@ -29,38 +30,46 @@ async function setup(t, over = {}) {
       res.statusCode = req.headers.authorization === 'Bearer TOK' ? api.status : 401;
       return res.end(JSON.stringify({ bankaccounts: api.list }));
     }
+    const via = req.url.split('/')[1].slice(3);
+    if (req.url.endsWith('/getMe')) {
+      if (via.endsWith('SAI')) return res.end('{"ok":false,"error_code":401,"description":"Unauthorized"}');
+      return res.end(JSON.stringify({ ok: true, result: { username: 'bot_' + via.split(':')[0] } }));
+    }
+    if (req.url.endsWith('/getWebhookInfo')) return res.end(JSON.stringify({ ok: true, result: { url: via.endsWith('HOOK') ? 'https://khac.test' : '' } }));
+    if (req.url.endsWith('/getUpdates')) await new Promise((ok) => { setTimeout(ok, 30); });
     if (req.url.endsWith('/getChat')) {
       const id = String(JSON.parse(b).chat_id);
       return res.end(JSON.stringify(id.startsWith('-100') ? { ok: true, result: { id: Number(id), type: 'supergroup', title: 'Nhóm ' + id } } : { ok: false, error_code: 400, description: 'chat not found' }));
     }
     if (!req.url.endsWith('/sendMessage')) return res.end('{"ok":true,"result":[]}');
     const r = replies.shift();
-    if (!r) sent.push(JSON.parse(b));
+    if (!r) sent.push({ ...JSON.parse(b), via });
     res.end(JSON.stringify(r || { ok: true, result: {} }));
   }).listen(0, '127.0.0.1');
   await once(tg, 'listening');
-  const store = openStore(':memory:');
-  const bot = createBot({ token: 'T', store, apiBase: `http://127.0.0.1:${tg.address().port}`, log: quiet });
-  const config = { publicUrl: 'https://x.test', host: '127.0.0.1', port: 1, adminPassword: 'mat-khau-rat-dai', webhookSecret: SECRET, apiKey: '', maxSkew: 300, ...over };
-  const accountSync = createAccountSync({ token: over.apiToken ?? 'TOK', store, url: `http://127.0.0.1:${tg.address().port}/list`, log: quiet });
-  const app = createApp({ config, store, bot, accountSync, log: quiet }).listen(0, '127.0.0.1');
+  const store = openStore(':memory:', { botToken: '1:T', webhookSecret: SECRET, apiToken: 'TOK', ...over });
+  const bots = createBots({ store, tokenPattern: /^\d+:\w+$/, apiBase: `http://127.0.0.1:${tg.address().port}`, log: quiet });
+  const bot = bots.get(1);
+  const config = { publicUrl: 'https://x.test', host: '127.0.0.1', port: 1, adminPassword: 'mat-khau-rat-dai', maxSkew: 300 };
+  const sources = createSources({ store, url: `http://127.0.0.1:${tg.address().port}/list`, log: quiet });
+  const app = createApp({ config, store, bots, sources, log: quiet }).listen(0, '127.0.0.1');
   await once(app, 'listening');
   const base = `http://127.0.0.1:${app.address().port}`;
-  t.after(async () => { await bot.stop(); app.close(); app.closeAllConnections(); tg.close(); tg.closeAllConnections(); store.close(); });
+  t.after(async () => { await bots.stop(); app.close(); app.closeAllConnections(); tg.close(); tg.closeAllConnections(); store.close(); });
   const chat = (id, o = {}) => {
-    store.registerChat(id, 'Chat ' + id, 'group');
-    store.updateChat(id, { approved: true, direction: 'both', accounts: '', keyword: '', min_amount: 0, show_balance: true, ...o });
+    store.registerChat(1, id, 'Chat ' + id, 'group');
+    store.updateChat(K(id), { approved: true, direction: 'both', accounts: '', keyword: '', min_amount: 0, show_balance: true, ...o });
   };
-  const hook = async (body, { ts = Math.floor(Date.now() / 1000), sig, headers } = {}) => {
+  const hook = async (body, { ts = Math.floor(Date.now() / 1000), sig, headers, path = '/webhook/sepay', secret = SECRET } = {}) => {
     const raw = typeof body === 'string' ? body : JSON.stringify(body);
-    sig ??= 'sha256=' + createHmac('sha256', SECRET).update(`${ts}.${raw}`).digest('hex');
-    const r = await fetch(base + '/webhook/sepay', { method: 'POST', body: raw, headers: headers || { 'content-type': 'application/json', 'x-sepay-timestamp': String(ts), 'x-sepay-signature': sig } });
-    await bot.drain();
+    sig ??= 'sha256=' + createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex');
+    const r = await fetch(base + path, { method: 'POST', body: raw, headers: headers || { 'content-type': 'application/json', 'x-sepay-timestamp': String(ts), 'x-sepay-signature': sig } });
+    await bots.drain();
     return { status: r.status, body: await r.json() };
   };
   const form = (path, data, cookie = '', origin = config.publicUrl) => fetch(base + path, { method: 'POST', redirect: 'manual', body: new URLSearchParams(data), headers: { cookie, origin } });
   const login = async () => (await form('/login', { password: config.adminPassword })).headers.get('set-cookie').split(';')[0];
-  return { api, accountSync, store, bot, sent, replies, base, chat, hook, form, login };
+  return { api, sources, store, bots, bot, sent, replies, base, chat, hook, form, login };
 }
 
 test('webhook hợp lệ: lưu, báo tin, bỏ qua bản trùng', async (t) => {
@@ -120,10 +129,10 @@ test('hàng đợi: lỗi tạm thời thử lại, 403 dừng, nâng cấp nhó
   s.replies.push({ ok: false, error_code: 400, description: 'upgraded', parameters: { migrate_to_chat_id: -1005 } });
   await s.hook(payload({ id: 3 }));
   assert.equal(s.sent.at(-1).chat_id, '-1005');
-  assert.equal(s.store.chat('1'), undefined);
+  assert.equal(s.store.chat(K('1')), undefined);
   s.replies.push({ ok: false, error_code: 429, description: 'chậm lại', parameters: { retry_after: 60 } });
   await s.hook(payload({ id: 4 }));
-  assert.equal(s.store.due(Date.now()).length, 1);
+  assert.equal(s.store.due(1, Date.now()).length, 1);
 });
 
 test('lệnh bot: chat lạ không xem được số dư, chat đã duyệt chỉ thấy phần của mình', async (t) => {
@@ -131,7 +140,7 @@ test('lệnh bot: chat lạ không xem được số dư, chat đã duyệt ch�
   await s.hook(payload()); await s.hook(payload({ id: 2, accountNumber: '222', accumulated: 0 }));
   const say = async (id, text) => { const n = s.sent.length; await s.bot.handleUpdate({ message: { text, chat: { id, type: 'private', first_name: 'A' } } }); return s.sent[n]?.text; };
   assert.equal(await say(7, '/sodu'), undefined);
-  assert.equal(s.store.chat(7), undefined);
+  assert.equal(s.store.chat(K(7)), undefined);
   assert.match(await say(7, '/start'), /cần duyệt/);
   assert.equal(await say(7, '/gd'), undefined);
   s.chat(7, { accounts: '1017588888' });
@@ -141,7 +150,7 @@ test('lệnh bot: chat lạ không xem được số dư, chat đã duyệt ch�
   s.chat(7, { show_balance: false });
   assert.doesNotMatch(await say(7, '/sodu'), /105/);
   await s.bot.handleUpdate({ my_chat_member: { chat: { id: 7, type: 'private' }, new_chat_member: { status: 'kicked' } } });
-  assert.equal(s.store.chat(7).approved, 0);
+  assert.equal(s.store.chat(K(7)).approved, 0);
 });
 
 test('website: đăng nhập, CSRF, khóa sau nhiều lần sai, chống XSS và công thức CSV', async (t) => {
@@ -155,11 +164,11 @@ test('website: đăng nhập, CSRF, khóa sau nhiều lần sai, chống XSS và
   assert.doesNotMatch(home, /<script>/);
   assert.match(await (await get('/export.csv', c)).text(), /"'=1\+1<script>"/);
   assert.match(await (await get('/?type=out&q=%25', c)).text(), /Không có giao dịch khớp/);
-  s.store.registerChat('5', 'Nhóm', 'group');
-  assert.equal((await s.form('/chats', { id: '5', action: 'save', approved: 'on' }, c, 'https://evil.test')).status, 403);
-  assert.equal(s.store.chat('5').approved, 0);
-  assert.equal((await s.form('/chats', { id: '5', action: 'save', approved: 'on', min_amount: '10.000' }, c)).status, 303);
-  assert.equal(s.store.chat('5').min_amount, 10000);
+  s.store.registerChat(1, '5', 'Nhóm', 'group');
+  assert.equal((await s.form('/chats', { id: K('5'), action: 'save', approved: 'on' }, c, 'https://evil.test')).status, 403);
+  assert.equal(s.store.chat(K('5')).approved, 0);
+  assert.equal((await s.form('/chats', { id: K('5'), action: 'save', approved: 'on', min_amount: '10.000' }, c)).status, 303);
+  assert.equal(s.store.chat(K('5')).min_amount, 10000);
   for (const p of ['/chats', '/status']) assert.equal((await get(p, c)).status, 200);
   await s.form('/logout', {}, c);
   assert.equal((await get('/', c)).status, 303);
@@ -197,32 +206,32 @@ test('chat: đổi tên, đổi ID, chọn tài khoản, mẫu riêng và gửi 
   const s = await setup(t); s.chat('-1001');
   s.store.saveAccount('1017588888', 'NGUYEN VAN A', 'VCB');
   const c = await s.login();
-  const save = (o) => s.form('/chats', { id: '-1001', new_id: '-1001', action: 'save', approved: 'on', scope: 'all', mode: 'default', ...o }, c);
+  const save = (o) => s.form('/chats', { id: K('-1001'), new_id: '-1001', action: 'save', approved: 'on', scope: 'all', mode: 'default', ...o }, c);
   // Chọn "một số tài khoản" mà không chọn gì thì không được thành "tất cả".
   assert.equal((await save({ scope: 'some' })).status, 400);
   assert.equal((await save({ mode: 'custom', template: '<b>x' })).status, 400);
   assert.equal((await save({ new_id: '-55' })).status, 400);
-  assert.equal(s.store.chat('-1001').name, '');
+  assert.equal(s.store.chat(K('-1001')).name, '');
   const tested = await save({ action: 'test', new_id: '-1002', mode: 'custom', template: 'MAU {{account_name}}' });
   assert.equal(tested.status, 200);
   assert.match(await tested.text(), /Kết nối được với/);
   assert.equal(s.sent.at(-1).chat_id, '-1002');
   assert.match(s.sent.at(-1).text, /MAU NGUYEN VAN A/);
-  assert.equal(s.store.chat('-1001').template, '');
-  s.store.enqueue('-1001', 'cũ');
+  assert.equal(s.store.chat(K('-1001')).template, '');
+  s.store.enqueue(K('-1001'), 'cũ');
   assert.equal((await save({ new_id: '-1002', name: 'Kế toán', scope: 'some', account: '1017588888', mode: 'custom', template: '{{account_name}} {{amount}}' })).status, 303);
-  assert.equal(s.store.chat('-1001'), undefined);
-  assert.equal(s.store.chat('-1002').name, 'Kế toán');
+  assert.equal(s.store.chat(K('-1001')), undefined);
+  assert.equal(s.store.chat(K('-1002')).name, 'Kế toán');
   s.sent.length = 0;
   await s.hook(payload()); await s.hook(payload({ id: 2, accountNumber: '999' }));
   assert.deepEqual(s.sent.map((m) => [m.chat_id, m.text]), [['-1002', 'NGUYEN VAN A 5.000.000']]);
-  s.store.registerChat('-1002', 'Tên Telegram mới', 'supergroup');
-  assert.equal(s.store.chat('-1002').name, 'Kế toán');
+  s.store.registerChat(1, '-1002', 'Tên Telegram mới', 'supergroup');
+  assert.equal(s.store.chat(K('-1002')).name, 'Kế toán');
   s.chat('-1003');
-  assert.equal((await s.form('/chats', { id: '-1003', new_id: '-1002', action: 'save' }, c)).status, 400);
-  assert.equal((await s.form('/chats', { new_id: '-1004', action: 'add' }, c)).status, 303);
-  assert.equal(s.store.chat('-1004').approved, 0);
-  assert.equal((await s.form('/chats', { new_id: '44', action: 'add' }, c)).status, 400);
+  assert.equal((await s.form('/chats', { id: K('-1003'), new_id: '-1002', action: 'save' }, c)).status, 400);
+  assert.equal((await s.form('/chats', { new_id: '-1004', bot_id: '1', action: 'add' }, c)).status, 303);
+  assert.equal(s.store.chat(K('-1004')).approved, 0);
+  assert.equal((await s.form('/chats', { new_id: '44', bot_id: '1', action: 'add' }, c)).status, 400);
 });
 
 test('xem trước và trang tài khoản không cho chèn mã', async (t) => {
@@ -259,10 +268,22 @@ test('nâng cấp cơ sở dữ liệu của phiên bản đầu, giữ nguyên 
   old.exec(`CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, direction TEXT NOT NULL DEFAULT 'both',
     accounts TEXT NOT NULL DEFAULT '', keyword TEXT NOT NULL DEFAULT '', min_amount INTEGER NOT NULL DEFAULT 0, show_balance INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
     CREATE TABLE sessions (token TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
-    INSERT INTO chats (id,title,kind,approved,created_at) VALUES ('1','A','private',1,1); INSERT INTO sessions VALUES ('t', 9999999999999);`);
+    INSERT INTO chats (id,title,kind,approved,created_at) VALUES ('1','A','private',1,1); INSERT INTO sessions VALUES ('t', 9999999999999);
+    CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE ON UPDATE CASCADE, text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+    CREATE TABLE transactions (id INTEGER PRIMARY KEY, gateway TEXT NOT NULL, date TEXT NOT NULL, account TEXT NOT NULL, sub_account TEXT NOT NULL,
+    code TEXT NOT NULL, content TEXT NOT NULL, type TEXT NOT NULL, description TEXT NOT NULL, amount INTEGER NOT NULL, balance INTEGER NOT NULL, reference TEXT NOT NULL,
+    raw TEXT NOT NULL, received_at INTEGER NOT NULL); CREATE INDEX tx_date ON transactions(date DESC, id DESC); CREATE INDEX tx_account ON transactions(account, date DESC, id DESC);
+    INSERT INTO transactions VALUES (7,'ACB','2024-01-01 00:00:00','1','','','cu','in','',5,0,'','',1);
+    INSERT INTO outbox (chat_id,text,next_at,created_at) VALUES ('1','chờ',0,0);`);
   old.close();
   for (let i = 0; i < 2; i++) {
-    const s = openStore(path);
+    const s = openStore(path, { botToken: '9:ENV', webhookSecret: 'ENV' });
+    assert.equal(s.approvedChats()[0].id, '1:1');
+    assert.equal(s.due(1, Date.now())[0].target, '1');
+    assert.equal(s.bots().length, 1);
+    assert.deepEqual(s.sources().map((x) => [x.path, x.webhook_secret]), [['', 'ENV']]);
+    assert.deepEqual(s.transactions().map((x) => [x.id, x.source_id, x.content]), [[7, 1, 'cu']]);
     assert.equal(s.approvedChats()[0].template, '');
     assert.equal(s.session('t').remember, 0);
     s.close();
@@ -283,17 +304,106 @@ test('đồng bộ tài khoản từ SePay: tên chủ, tên tự đặt đượ
   await s.form('/accounts', { number: '1017588888', name: '', action: 'save' }, c);
   assert.equal(s.store.accountName('1017588888'), 'TRAN <A>');
   await s.form('/accounts', { number: '1017588888', name: 'Shop', action: 'save' }, c);
-  await s.accountSync.sync();
+  await s.sources.syncAll();
   assert.equal(s.store.accountName('1017588888'), 'Shop');
-  s.api.status = 500; await s.accountSync.sync();
-  assert.match(s.accountSync.state.error, /HTTP 500/);
+  s.api.status = 500; await s.sources.syncAll();
+  assert.match(s.sources.syncState().error, /HTTP 500/);
   assert.equal(s.store.accountDirectory()[0].linked, 1);
 });
 
 test('thiếu hoặc sai API Token', async (t) => {
   const s = await setup(t, { apiToken: '' }); const c = await s.login();
-  assert.match(await (await fetch(s.base + '/accounts', { headers: { cookie: c } })).text(), /SEPAY_API_TOKEN/);
+  assert.match(await (await fetch(s.base + '/accounts', { headers: { cookie: c } })).text(), /cần một API Token/);
   const bad = await setup(t, { apiToken: 'SAI' });
-  await bad.accountSync.sync();
-  assert.match(bad.accountSync.state.error, /từ chối API Token/);
+  await bad.sources.syncAll();
+  assert.match(bad.sources.syncState().error, /từ chối API Token/);
+});
+
+test('nhiều bot: thêm, chọn bot theo chat, đổi token, xóa', async (t) => {
+  const s = await setup(t); const c = await s.login();
+  const post = (o) => s.form('/bots', o, c);
+  assert.equal((await post({ action: 'add', token: '2:BBBB' })).status, 303);
+  for (const [token, why] of [['xx', /không đúng dạng/], ['2:KHAC', /đã có/], ['3:SAI', /không nhận token/], ['3:HOOK', /webhook/]]) {
+    const r = await post({ action: 'add', token });
+    assert.equal(r.status, 400);
+    const body = await r.text();
+    assert.match(body, why);
+    assert.doesNotMatch(body, /3:SAI|3:HOOK/);
+  }
+  const page = async (p) => (await fetch(s.base + p, { headers: { cookie: c } })).text();
+  assert.match(await page('/bots'), /@bot_2/);
+  assert.doesNotMatch(await page('/bots'), /2:BBBB/);
+  // Cùng một người nhắn hai bot là hai chat độc lập.
+  for (const id of [1, 2]) await s.bots.get(id).handleUpdate({ message: { text: '/start', chat: { id: 7, type: 'private', first_name: 'A' } } });
+  assert.equal(s.store.chats().length, 2);
+  s.chat('-1001');
+  s.store.updateChat(K(7, 2), { ...s.store.chat(K(7, 2)), approved: true });
+  s.sent.length = 0;
+  await s.hook(payload());
+  assert.deepEqual(s.sent.map((m) => [m.via, m.chat_id]).sort(), [['1:T', '-1001'], ['2:BBBB', '7']]);
+  // Chuyển nhóm sang bot thứ hai.
+  assert.equal((await s.form('/chats', { id: K('-1001'), new_id: '-1001', bot_id: '2', action: 'save', approved: 'on' }, c)).status, 303);
+  assert.equal(s.store.chat(K('-1001')), undefined);
+  assert.equal((await post({ action: 'replace', id: '2', token: '5:MOI' })).status, 303);
+  s.sent.length = 0;
+  await s.hook(payload({ id: 2 }));
+  assert.deepEqual(s.sent.map((m) => m.via), ['5:MOI', '5:MOI']);
+  assert.equal((await post({ action: 'replace', id: '99', token: '6:X' })).status, 400);
+  assert.equal((await post({ action: 'delete', id: '2' })).status, 303);
+  assert.equal(s.store.chats().length, 1);
+  assert.equal(s.bots.get(2), undefined);
+  await post({ action: 'delete', id: '1' });
+  for (const p of ['/bots', '/chats', '/status']) assert.match(await page(p), /Chưa có bot/);
+  assert.equal((await s.hook(payload({ id: 3 }))).status, 200);
+});
+
+test('bot thêm khi đang chạy bắt đầu nhận tin ngay và dừng gọn', async (t) => {
+  const s = await setup(t);
+  s.bots.start();
+  await s.bots.add('2:BBBB');
+  for (let i = 0; i < 50 && !s.bots.list().every((b) => b.connected); i++) await new Promise((ok) => { setTimeout(ok, 20); });
+  assert.deepEqual(s.bots.list().map((b) => [b.username, b.connected, b.token]), [['bot_1', true, undefined], ['bot_2', true, undefined]]);
+  await s.bots.replace(1, '1:MOI');
+  assert.equal(s.store.bot(1).token, '1:MOI');
+});
+
+test('nhiều tài khoản SePay: URL, khóa, API Token riêng', async (t) => {
+  const s = await setup(t); s.chat('1'); const c = await s.login();
+  const post = (o) => s.form('/sepay', o, c);
+  const page = async (p) => (await fetch(s.base + p, { headers: { cookie: c } })).text();
+  assert.equal((await post({ action: 'add', name: 'Cty B', auth: 'hmac' })).status, 303);
+  const b = s.store.sources()[1], path = '/webhook/sepay/' + b.path;
+  assert.equal((await s.hook(payload(), { path, secret: '' })).status, 401); // chưa có khóa thì từ chối, kể cả chữ ký bằng khóa rỗng
+  assert.equal((await post({ action: 'save', id: b.id, name: 'Cty B', auth: 'hmac', secret: 'KHOA-B' })).status, 303);
+  assert.equal((await s.hook(payload(), { path })).status, 401); // khóa của tài khoản khác
+  assert.equal((await s.hook(payload(), { secret: 'KHOA-B' })).status, 401);
+  assert.equal((await s.hook(payload(), { path, secret: 'KHOA-B' })).status, 200);
+  assert.equal((await s.hook(payload(), { path, secret: 'KHOA-B' })).status, 200);
+  assert.equal((await s.hook(payload())).status, 200);
+  assert.equal(s.sent.length, 2); // cùng id nhưng khác tài khoản SePay không bị coi là trùng
+  assert.equal((await s.hook(payload(), { path: '/webhook/sepay/' + 'a'.repeat(24) })).status, 404);
+  // Lưu mà để trống khóa thì giữ khóa cũ; đổi kiểu xác thực phải nhập khóa.
+  await post({ action: 'save', id: b.id, name: 'Đổi tên', auth: 'hmac' });
+  assert.equal(s.store.source(b.id).webhook_secret, 'KHOA-B');
+  assert.equal((await post({ action: 'save', id: b.id, name: 'x', auth: 'apikey' })).status, 400);
+  assert.equal((await post({ action: 'save', id: b.id, name: 'Đổi tên', auth: 'apikey', secret: 'AK' })).status, 303);
+  assert.equal((await s.hook(payload({ id: 9 }), { path, headers: { authorization: 'Apikey AK' } })).status, 200);
+  // Danh sách tài khoản của mỗi nguồn độc lập.
+  const acc = (n) => [{ account_number: n, account_holder_name: 'CHU ' + n, accumulated: '0', active: '1' }];
+  s.api.list = acc('111'); await s.sources.syncAll();
+  s.api.list = acc('222');
+  await post({ action: 'save', id: b.id, name: 'Đổi tên', auth: 'apikey', api_token: 'TOK' });
+  assert.deepEqual(s.store.accountDirectory().filter((a) => a.linked).map((a) => [a.number, a.source]), [['111', 'SePay chính'], ['222', 'Đổi tên']]);
+  for (const p of ['/sepay', '/accounts', '/status']) {
+    const body = await page(p);
+    assert.match(body, /Đổi tên/);
+    assert.doesNotMatch(body, /KHOA-B|>AK<|"AK"|"TOK"|bi-mat/);
+  }
+  await post({ action: 'save', id: b.id, name: 'Đổi tên', auth: 'apikey', drop_token: 'on' });
+  assert.equal(s.store.accountDirectory().some((a) => a.number === '222' && a.linked), false);
+  const count = s.store.summary().count;
+  assert.equal((await post({ action: 'delete', id: b.id })).status, 303);
+  assert.equal((await s.hook(payload({ id: 10 }), { path, headers: { authorization: 'Apikey AK' } })).status, 404);
+  assert.equal(s.store.summary().count, count);
+  assert.equal((await fetch(s.base + '/sepay', { redirect: 'manual' })).headers.get('location'), '/login');
 });

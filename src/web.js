@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { checkAuth, parsePayload, safeEqual } from './sepay.js';
-import { ACCOUNT_PATTERN, accountList } from './db.js';
+import { ACCOUNT_PATTERN, accountList, chatKey } from './db.js';
 import { txMessage, vnTime } from './format.js';
 import { renderTemplate, templateError } from './template.js';
 import * as views from './views.js';
@@ -29,10 +29,9 @@ async function readBody(req, limit) {
   return Buffer.concat(parts);
 }
 
-export function createApp({ config, store, bot, accountSync, log = console }) {
+export function createApp({ config, store, bots, sources, log = console }) {
   const secure = config.publicUrl.startsWith('https://');
   const attempts = new Map(); // ip -> { n, reset }
-  const webhook = { lastOk: null, lastError: null };
 
   const html = (res, status, body, headers = {}) => {
     res.writeHead(status, {
@@ -56,14 +55,17 @@ export function createApp({ config, store, bot, accountSync, log = console }) {
     return custom ? (test ? '🧪 <b>Tin thử</b>\n' : '') + custom : txMessage(t, { ...options, test });
   }
 
-  async function onWebhook(req, res) {
+  async function onWebhook(req, res, path) {
+    const source = sources.byPath(path);
+    if (!source) return json(res, 404, { success: false, message: 'Webhook không tồn tại' });
+    const { webhook } = source;
     const reject = (status, reason) => {
       webhook.lastError = { at: Date.now(), reason };
-      log.error('[sepay] từ chối webhook:', reason);
+      log.error(`[sepay] ${source.name}: từ chối webhook:`, reason);
       json(res, status, { success: false, message: reason });
     };
     const raw = await readBody(req, 1 << 20);
-    const denied = checkAuth(req.headers, raw, config);
+    const denied = checkAuth(req.headers, raw, { webhookSecret: source.webhook_secret, apiKey: source.api_key, maxSkew: config.maxSkew });
     if (denied) return reject(401, denied);
     let tx;
     try { tx = parsePayload(raw, req.headers['content-type']); } catch (e) { return reject(400, e.message); }
@@ -71,12 +73,12 @@ export function createApp({ config, store, bot, accountSync, log = console }) {
     if (tx.id === 0) {
       // "Gửi thử" của SePay dùng id giả: báo tin nhưng không lưu vào sổ giao dịch.
       for (const c of store.approvedChats()) store.enqueue(c.id, messageFor(c, tx, true));
-    } else if (!store.saveTransaction(tx, (t, chat) => messageFor(chat, t))) {
+    } else if (!store.saveTransaction({ ...tx, source_id: source.id }, (t, chat) => messageFor(chat, t))) {
       log.log(`[sepay] bỏ qua giao dịch trùng id=${tx.id}`);
     }
     webhook.lastOk = { at: Date.now(), id: tx.id };
     json(res, 200, { success: true });
-    bot.drain();
+    bots.drain();
   }
 
   async function onLogin(req, res) {
@@ -129,14 +131,16 @@ export function createApp({ config, store, bot, accountSync, log = console }) {
   const preview = (chat) => messageFor(chat, sampleTx(chat));
 
   function chatsPage(res, status, extra = {}) {
-    html(res, status, views.chats({ chats: store.chats(), accounts: store.accountDirectory(), bot: bot.state, preview, ...extra }));
+    html(res, status, views.chats({ chats: store.chats(), accounts: store.accountDirectory(), bots: bots.list(), preview, ...extra }));
   }
 
   /** Hỏi Telegram và đổi lỗi thành câu người dùng hiểu được. */
-  async function findChat(id) {
+  async function findChat(botId, id) {
+    const bot = bots.get(botId);
+    if (!bot) throw new HttpError(400, 'Hãy chọn một bot. Thêm bot ở trang Bot Telegram.');
     if (!/^(-?\d{1,20}|@\w{4,64})$/.test(id)) throw new HttpError(400, 'ID chat không hợp lệ. ID nhóm thường có dạng -100xxxxxxxxxx.');
     try { return await bot.lookup(id); } catch (e) {
-      if (e.code === 400 || e.code === 403) throw new HttpError(400, `Bot không thấy chat ${id}. Kiểm tra lại ID và chắc rằng bot đã được thêm vào nhóm. (Telegram: ${e.message})`);
+      if (e.code === 400 || e.code === 403) throw new HttpError(400, `Bot @${bot.state.username} không thấy chat ${id}. Kiểm tra lại ID và chắc rằng bot đã được thêm vào nhóm. (Telegram: ${e.message})`);
       throw new HttpError(502, e.message);
     }
   }
@@ -146,7 +150,7 @@ export function createApp({ config, store, bot, accountSync, log = console }) {
     const name = (f.get('name') || '').trim().slice(0, 100);
     const custom = f.get('mode') === 'custom', some = f.get('scope') === 'some';
     const draft = {
-      ...chat, new_id: (f.get('new_id') || '').trim(), name: name === chat.title ? '' : name,
+      ...chat, new_id: (f.get('new_id') || '').trim(), bot_id: Number(f.get('bot_id')) || chat.bot_id, name: name === chat.title ? '' : name,
       approved: f.has('approved'), show_balance: f.has('show_balance'),
       direction: ['in', 'out'].includes(f.get('direction')) ? f.get('direction') : 'both',
       accounts: some ? f.getAll('account').filter((a) => ACCOUNT_PATTERN.test(a)).join(' ') : '',
@@ -166,17 +170,18 @@ export function createApp({ config, store, bot, accountSync, log = console }) {
     const f = await readForm(req);
     const action = f.get('action');
     if (action === 'add') {
-      const id = (f.get('new_id') || '').trim();
+      const id = (f.get('new_id') || '').trim(), botId = Number(f.get('bot_id'));
       try {
-        const found = await findChat(id);
-        if (store.chat(found.id)) throw new HttpError(400, `Chat ${found.title} đã có trong danh sách.`);
-        const chat = store.registerChat(found.id, found.title, found.kind);
+        const found = await findChat(botId, id);
+        const key = chatKey(botId, found.id);
+        if (store.chat(key)) throw new HttpError(400, `Chat ${found.title} đã có trong danh sách.`);
+        const chat = store.registerChat(botId, found.id, found.title, found.kind);
         if (!chat) throw new HttpError(400, 'Có quá nhiều chat chờ duyệt. Hãy xóa bớt.');
         const name = (f.get('name') || '').trim().slice(0, 100);
-        store.updateChat(found.id, { ...chat, name: name === found.title ? '' : name });
+        store.updateChat(key, { ...chat, name: name === found.title ? '' : name });
       } catch (e) {
         if (!(e instanceof HttpError)) throw e;
-        return chatsPage(res, e.status, { notice: { bad: true, text: e.message }, adding: { id, name: f.get('name') || '' } });
+        return chatsPage(res, e.status, { notice: { bad: true, text: e.message }, adding: { id, bot_id: botId, name: f.get('name') || '' } });
       }
       return redirect(res, '/chats?done=add');
     }
@@ -191,19 +196,21 @@ export function createApp({ config, store, bot, accountSync, log = console }) {
     const { draft, problem } = readChatForm(f, chat);
     try {
       if (problem) throw new HttpError(400, problem);
-      const target = draft.new_id || chat.id;
+      const target = draft.new_id || chat.chat_id;
       if (action === 'test') {
-        const found = await findChat(target);
-        try { await bot.send(found.id, messageFor(draft, sampleTx(draft), true)); } catch (e) {
+        const found = await findChat(draft.bot_id, target);
+        try { await bots.get(draft.bot_id).send(found.id, messageFor(draft, sampleTx(draft), true)); } catch (e) {
           throw new HttpError(400, `Thấy "${found.title}" nhưng không gửi được tin. (Telegram: ${e.message})`);
         }
         return chatsPage(res, 200, { draft, notice: { chat: chat.id, text: `Kết nối được với "${found.title}" và đã gửi tin mẫu. Cài đặt chưa được lưu, bấm Lưu nếu bạn có thay đổi.` } });
       }
-      const found = target === chat.id ? null : await findChat(target);
-      if (found && found.id !== chat.id && store.chat(found.id)) throw new HttpError(400, `Chat "${found.title}" đã có trong danh sách, không thể dùng trùng ID.`);
+      const moved = target !== chat.chat_id || draft.bot_id !== chat.bot_id;
+      const found = moved ? await findChat(draft.bot_id, target) : null;
+      const key = found ? chatKey(draft.bot_id, found.id) : chat.id;
+      if (key !== chat.id && store.chat(key)) throw new HttpError(400, `Chat "${found.title}" đã có trong danh sách với bot này.`);
       if (!store.chat(chat.id)) throw new HttpError(404, 'Chat đã bị xóa trong lúc lưu.');
       store.updateChat(chat.id, draft);
-      if (found && found.id !== chat.id) store.changeChatId(chat.id, found.id, found.title, found.kind);
+      if (key !== chat.id) store.moveChat(chat.id, draft.bot_id, found.id, found.title, found.kind);
     } catch (e) {
       if (!(e instanceof HttpError)) throw e;
       return chatsPage(res, e.status, { draft, notice: { chat: chat.id, bad: true, text: e.message } });
@@ -211,11 +218,55 @@ export function createApp({ config, store, bot, accountSync, log = console }) {
     redirect(res, '/chats?done=save');
   }
 
+  async function onBotForm(req, res) {
+    const f = await readForm(req);
+    const action = f.get('action'), id = Number(f.get('id')), token = (f.get('token') || '').trim();
+    try {
+      if (action === 'add') await bots.add(token);
+      else if (action === 'replace') await bots.replace(id, token);
+      else if (action === 'delete') await bots.remove(id);
+      else throw new Error('Thao tác không hợp lệ.');
+    } catch (e) {
+      // Không đưa token vừa nhập trở lại trang.
+      const text = e.code === 401 || e.code === 404 ? 'Telegram không nhận token này. Hãy chép lại từ @BotFather.' : e.message;
+      return html(res, 400, views.bots({ bots: bots.list(), error: text }));
+    }
+    redirect(res, `/bots?done=${action}`);
+  }
+
+  async function onSourceForm(req, res) {
+    const f = await readForm(req);
+    const action = f.get('action'), id = Number(f.get('id')), get = (k) => (f.get(k) || '').trim();
+    const old = store.source(id);
+    try {
+      if (action === 'delete') await sources.remove(id);
+      else {
+        const hmac = f.get('auth') !== 'apikey', secret = get('secret');
+        const wasHmac = !!old?.webhook_secret;
+        // Để trống nghĩa là giữ khóa cũ; đổi kiểu xác thực thì bắt buộc nhập khóa mới.
+        const kept = old && (wasHmac === hmac) ? (hmac ? old.webhook_secret : old.api_key) : '';
+        if (!secret && !kept && old && (old.webhook_secret || old.api_key)) throw new Error('Đổi kiểu xác thực thì cần nhập khóa mới.');
+        const value = secret || kept;
+        const data = {
+          name: get('name').slice(0, 60), webhook_secret: hmac ? value : '', api_key: hmac ? '' : value,
+          api_token: f.has('drop_token') ? '' : get('api_token') || old?.api_token || '',
+        };
+        if (action === 'add') await sources.add({ ...data, api_token: get('api_token') });
+        else if (action === 'save') await sources.update(id, data);
+        else throw new Error('Thao tác không hợp lệ.');
+      }
+    } catch (e) {
+      // Không đưa khóa vừa nhập trở lại trang.
+      return html(res, 400, views.sepay({ sources: sources.list(), publicUrl: config.publicUrl, error: e.message }));
+    }
+    redirect(res, `/sepay?done=${action}`);
+  }
+
   async function onAccountForm(req, res) {
     const f = await readForm(req);
     if (f.get('action') === 'sync') {
-      await accountSync.sync();
-      return redirect(res, `/accounts?done=${accountSync.state.error ? '' : 'sync'}`);
+      await sources.syncAll();
+      return redirect(res, `/accounts?done=${sources.syncState().error ? '' : 'sync'}`);
     }
     const number = (f.get('number') || '').trim();
     if (!ACCOUNT_PATTERN.test(number)) throw new HttpError(400, 'Số tài khoản chỉ gồm chữ, số, dấu chấm hoặc gạch ngang.');
@@ -227,7 +278,8 @@ export function createApp({ config, store, bot, accountSync, log = console }) {
   async function route(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const key = `${req.method} ${url.pathname}`;
-    if (key === 'POST /webhook/sepay') return onWebhook(req, res);
+    const hook = req.method === 'POST' && /^\/webhook\/sepay(?:\/([0-9a-f]{24}))?$/.exec(url.pathname);
+    if (hook) return onWebhook(req, res, hook[1] || '');
     if (key === 'GET /healthz') return json(res, 200, { ok: true });
     if (key === 'GET /style.css') {
       res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'public, max-age=300' });
@@ -274,12 +326,16 @@ export function createApp({ config, store, bot, accountSync, log = console }) {
         const problem = f.get('mode') === 'custom' && templateError(template);
         return json(res, 200, problem ? { error: problem } : { html: preview({ template, show_balance: f.has('show_balance'), accounts: f.getAll('account').join(' ') }) });
       }
-      case 'GET /accounts': return html(res, 200, views.accounts({ accounts: store.accountDirectory(), sync: accountSync.state, done: url.searchParams.get('done') }));
+      case 'GET /bots': return html(res, 200, views.bots({ bots: bots.list(), done: url.searchParams.get('done') }));
+      case 'POST /bots': return onBotForm(req, res);
+      case 'GET /sepay': return html(res, 200, views.sepay({ sources: sources.list(), publicUrl: config.publicUrl, done: url.searchParams.get('done') }));
+      case 'POST /sepay': return onSourceForm(req, res);
+      case 'GET /accounts': return html(res, 200, views.accounts({ accounts: store.accountDirectory(), sync: sources.syncState(), done: url.searchParams.get('done') }));
       case 'POST /accounts': return onAccountForm(req, res);
-      case 'GET /status': return html(res, 200, views.status({ config, webhook, bot: bot.state, problems: store.outboxProblems() }));
+      case 'GET /status': return html(res, 200, views.status({ sources: sources.list(), bots: bots.list(), problems: store.outboxProblems() }));
       case 'POST /retry':
         store.retryFailed();
-        bot.drain();
+        bots.drain();
         return redirect(res, '/status');
       default: throw new HttpError(404, 'Không tìm thấy trang');
     }

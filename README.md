@@ -55,11 +55,19 @@ Tạo webhook trên [my.sepay.vn](https://my.sepay.vn):
 | Xác thực | HMAC-SHA256 (khuyên dùng) hoặc API Key |
 | Tự động gửi lại khi máy chủ trả lỗi | Bật |
 
-Chép khóa vào `SEPAY_WEBHOOK_SECRET` (HMAC) hoặc `SEPAY_API_KEY` trong `.env`, khởi động lại, rồi bấm **Gửi thử** trên SePay. Trang **Kết nối** cho biết webhook gần nhất được nhận hay bị từ chối và vì sao.
+Chép khóa vào trang **Tài khoản SePay** trên website (hoặc `SEPAY_WEBHOOK_SECRET`/`SEPAY_API_KEY` trong `.env` trước lần chạy đầu), rồi bấm **Gửi thử** trên SePay. Trang **Kết nối** cho biết webhook gần nhất được nhận hay bị từ chối và vì sao.
 
 ## Tên chủ tài khoản
 
-Webhook không gửi tên chủ tài khoản. Để lấy tên và danh sách tài khoản đang liên kết, tạo API Token ở my.sepay.vn (Cấu hình Công ty > API Access), điền vào `SEPAY_API_TOKEN` trong `.env` rồi khởi động lại. Danh sách tự làm mới mỗi 30 phút.
+Webhook không gửi tên chủ tài khoản. Để lấy tên và danh sách tài khoản đang liên kết, tạo API Token ở my.sepay.vn (Cấu hình Công ty > API Access), điền vào trang **Tài khoản SePay**. Danh sách tự làm mới mỗi 30 phút.
+
+## Nhiều tài khoản SePay
+
+Trang **Tài khoản SePay** cho phép thêm nhiều tài khoản, mỗi tài khoản có URL webhook, khóa xác thực và API Token riêng. Tài khoản đầu tiên lấy từ `.env` ở lần chạy đầu và giữ URL `/webhook/sepay`. Khóa lưu trong `data/`, vì vậy hãy giữ kín cả bản sao lưu.
+
+## Nhiều bot
+
+Trang **Bot Telegram** cho phép thêm bot, đổi token và xóa bot mà không cần khởi động lại. Mỗi chat chọn được bot gửi tin. Token lưu trong `data/`; `TELEGRAM_BOT_TOKEN` trong `.env` chỉ dùng cho lần chạy đầu tiên.
 
 ## Gắn chat Telegram
 
