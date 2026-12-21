@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { openStore } from '../src/db.js';
 import { createBot } from '../src/telegram.js';
+import { createAccountSync } from '../src/sepay-api.js';
 import { createApp } from '../src/web.js';
 import { loadConfig } from '../src/config.js';
 import { PRESETS, renderTemplate, templateError } from '../src/template.js';
@@ -21,9 +22,13 @@ const payload = (o = {}) => ({
 });
 
 async function setup(t, over = {}) {
-  const sent = [], replies = [];
+  const sent = [], replies = [], api = { status: 200, list: [] };
   const tg = createServer(async (req, res) => {
     let b = ''; for await (const c of req) b += c;
+    if (req.url === '/list') {
+      res.statusCode = req.headers.authorization === 'Bearer TOK' ? api.status : 401;
+      return res.end(JSON.stringify({ bankaccounts: api.list }));
+    }
     if (req.url.endsWith('/getChat')) {
       const id = String(JSON.parse(b).chat_id);
       return res.end(JSON.stringify(id.startsWith('-100') ? { ok: true, result: { id: Number(id), type: 'supergroup', title: 'Nhóm ' + id } } : { ok: false, error_code: 400, description: 'chat not found' }));
@@ -37,7 +42,8 @@ async function setup(t, over = {}) {
   const store = openStore(':memory:');
   const bot = createBot({ token: 'T', store, apiBase: `http://127.0.0.1:${tg.address().port}`, log: quiet });
   const config = { publicUrl: 'https://x.test', host: '127.0.0.1', port: 1, adminPassword: 'mat-khau-rat-dai', webhookSecret: SECRET, apiKey: '', maxSkew: 300, ...over };
-  const app = createApp({ config, store, bot, log: quiet }).listen(0, '127.0.0.1');
+  const accountSync = createAccountSync({ token: over.apiToken ?? 'TOK', store, url: `http://127.0.0.1:${tg.address().port}/list`, log: quiet });
+  const app = createApp({ config, store, bot, accountSync, log: quiet }).listen(0, '127.0.0.1');
   await once(app, 'listening');
   const base = `http://127.0.0.1:${app.address().port}`;
   t.after(async () => { await bot.stop(); app.close(); app.closeAllConnections(); tg.close(); tg.closeAllConnections(); store.close(); });
@@ -54,7 +60,7 @@ async function setup(t, over = {}) {
   };
   const form = (path, data, cookie = '', origin = config.publicUrl) => fetch(base + path, { method: 'POST', redirect: 'manual', body: new URLSearchParams(data), headers: { cookie, origin } });
   const login = async () => (await form('/login', { password: config.adminPassword })).headers.get('set-cookie').split(';')[0];
-  return { store, bot, sent, replies, base, chat, hook, form, login };
+  return { api, accountSync, store, bot, sent, replies, base, chat, hook, form, login };
 }
 
 test('webhook hợp lệ: lưu, báo tin, bỏ qua bản trùng', async (t) => {
@@ -261,4 +267,33 @@ test('nâng cấp cơ sở dữ liệu của phiên bản đầu, giữ nguyên 
     assert.equal(s.session('t').remember, 0);
     s.close();
   }
+});
+
+test('đồng bộ tài khoản từ SePay: tên chủ, tên tự đặt được ưu tiên, lỗi không làm mất dữ liệu', async (t) => {
+  const s = await setup(t); s.chat('1'); const c = await s.login();
+  const page = async (p) => (await fetch(s.base + p, { headers: { cookie: c } })).text();
+  s.api.list = [{ account_number: '1017588888', account_holder_name: 'TRAN <A>', accumulated: '2625076186.00', last_transaction: '2024-07-02 11:08:33', label: '', active: '1', bank_short_name: 'ACB', bank_full_name: 'NH A Chau' }];
+  assert.equal((await s.form('/accounts', { action: 'sync' }, c)).headers.get('location'), '/accounts?done=sync');
+  await s.hook(payload({ accumulated: 0 }));
+  assert.match(s.sent[0].text, /TRAN &lt;A&gt;/);
+  for (const p of ['/', '/accounts', '/chats']) assert.match(await page(p), /TRAN &lt;A&gt;/);
+  assert.match(await page('/'), /2\.625\.076\.186 đ/);
+  assert.match(await page('/accounts'), /Đang hoạt động/);
+  // Lưu tên trống giữ tên từ SePay; tên tự đặt được ưu tiên và không mất khi đồng bộ lại.
+  await s.form('/accounts', { number: '1017588888', name: '', action: 'save' }, c);
+  assert.equal(s.store.accountName('1017588888'), 'TRAN <A>');
+  await s.form('/accounts', { number: '1017588888', name: 'Shop', action: 'save' }, c);
+  await s.accountSync.sync();
+  assert.equal(s.store.accountName('1017588888'), 'Shop');
+  s.api.status = 500; await s.accountSync.sync();
+  assert.match(s.accountSync.state.error, /HTTP 500/);
+  assert.equal(s.store.accountDirectory()[0].linked, 1);
+});
+
+test('thiếu hoặc sai API Token', async (t) => {
+  const s = await setup(t, { apiToken: '' }); const c = await s.login();
+  assert.match(await (await fetch(s.base + '/accounts', { headers: { cookie: c } })).text(), /SEPAY_API_TOKEN/);
+  const bad = await setup(t, { apiToken: 'SAI' });
+  await bad.accountSync.sync();
+  assert.match(bad.accountSync.state.error, /từ chối API Token/);
 });

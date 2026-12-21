@@ -29,7 +29,7 @@ async function readBody(req, limit) {
   return Buffer.concat(parts);
 }
 
-export function createApp({ config, store, bot, log = console }) {
+export function createApp({ config, store, bot, accountSync, log = console }) {
   const secure = config.publicUrl.startsWith('https://');
   const attempts = new Map(); // ip -> { n, reset }
   const webhook = { lastOk: null, lastError: null };
@@ -213,6 +213,10 @@ export function createApp({ config, store, bot, log = console }) {
 
   async function onAccountForm(req, res) {
     const f = await readForm(req);
+    if (f.get('action') === 'sync') {
+      await accountSync.sync();
+      return redirect(res, `/accounts?done=${accountSync.state.error ? '' : 'sync'}`);
+    }
     const number = (f.get('number') || '').trim();
     if (!ACCOUNT_PATTERN.test(number)) throw new HttpError(400, 'Số tài khoản chỉ gồm chữ, số, dấu chấm hoặc gạch ngang.');
     if (f.get('action') === 'delete') store.deleteAccount(number);
@@ -270,7 +274,7 @@ export function createApp({ config, store, bot, log = console }) {
         const problem = f.get('mode') === 'custom' && templateError(template);
         return json(res, 200, problem ? { error: problem } : { html: preview({ template, show_balance: f.has('show_balance'), accounts: f.getAll('account').join(' ') }) });
       }
-      case 'GET /accounts': return html(res, 200, views.accounts({ accounts: store.accountDirectory(), done: url.searchParams.get('done') }));
+      case 'GET /accounts': return html(res, 200, views.accounts({ accounts: store.accountDirectory(), sync: accountSync.state, done: url.searchParams.get('done') }));
       case 'POST /accounts': return onAccountForm(req, res);
       case 'GET /status': return html(res, 200, views.status({ config, webhook, bot: bot.state, problems: store.outboxProblems() }));
       case 'POST /retry':

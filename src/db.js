@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires_at INTEGER 
 CREATE TABLE IF NOT EXISTS bank_accounts (
   number TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', bank TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS linked_accounts (
+  number TEXT PRIMARY KEY, holder TEXT NOT NULL, label TEXT NOT NULL, bank TEXT NOT NULL, bank_full TEXT NOT NULL,
+  balance INTEGER NOT NULL, last_transaction TEXT NOT NULL, active INTEGER NOT NULL, synced_at INTEGER NOT NULL
+);
 `;
 
 // Cột thêm sau phiên bản đầu, bổ sung vào cơ sở dữ liệu đã có.
@@ -125,17 +129,31 @@ export function openStore(path) {
         ...a,
         name: store.accountName(a.account),
         gateway: q('SELECT gateway FROM transactions WHERE account=? ORDER BY date DESC, id DESC LIMIT 1').get(a.account).gateway,
+        linked: q('SELECT balance, synced_at FROM linked_accounts WHERE number=? AND balance<>0').get(a.account),
         known: q('SELECT balance, date FROM transactions WHERE account=? AND balance<>0 ORDER BY date DESC, id DESC LIMIT 1').get(a.account),
       }));
     },
-    accountName: (number) => q('SELECT name FROM bank_accounts WHERE number=?').get(number)?.name || '',
+    /** Tên tự đặt, nếu không có thì tên chủ tài khoản lấy từ SePay. */
+    accountName: (number) => q('SELECT name FROM bank_accounts WHERE number=?').get(number)?.name
+      || q('SELECT holder FROM linked_accounts WHERE number=?').get(number)?.holder || '',
+    replaceLinked(list) {
+      tx(() => {
+        q('DELETE FROM linked_accounts').run();
+        for (const a of list) {
+          q('INSERT OR REPLACE INTO linked_accounts VALUES (?,?,?,?,?,?,?,?,?)')
+            .run(a.number, a.holder, a.label, a.bank, a.bank_full, a.balance, a.last_transaction, a.active, Date.now());
+        }
+      });
+    },
     /** Mọi tài khoản đã khai báo hoặc từng có giao dịch, kể cả tài khoản ảo. */
-    accountDirectory: () => q(`SELECT n.number, MAX(n.virtual) AS virtual, MAX(n.used) AS used, COALESCE(b.name,'') AS name,
-        COALESCE(NULLIF(b.bank,''), MAX(n.gateway), '') AS bank
+    accountDirectory: () => q(`SELECT n.number, MAX(n.virtual) AS virtual, MAX(n.used) AS used, COALESCE(b.name,'') AS custom_name,
+        COALESCE(NULLIF(b.name,''), l.holder, '') AS name, COALESCE(NULLIF(b.bank,''), l.bank, MAX(n.gateway), '') AS bank,
+        l.number IS NOT NULL AS linked, l.holder, l.label, l.bank_full, l.balance, l.last_transaction, l.active, l.synced_at
       FROM (SELECT account AS number, gateway, 0 AS virtual, 1 AS used FROM transactions
         UNION SELECT sub_account, gateway, 1, 1 FROM transactions WHERE sub_account<>''
-        UNION SELECT number, NULL, 0, 0 FROM bank_accounts) n
-      LEFT JOIN bank_accounts b ON b.number=n.number GROUP BY n.number ORDER BY MAX(n.virtual), n.number`).all()
+        UNION SELECT number, NULL, 0, 0 FROM bank_accounts
+        UNION SELECT number, NULL, 0, 0 FROM linked_accounts) n
+      LEFT JOIN bank_accounts b ON b.number=n.number LEFT JOIN linked_accounts l ON l.number=n.number GROUP BY n.number ORDER BY MAX(n.virtual), n.number`).all()
       .filter((a) => ACCOUNT_PATTERN.test(a.number)),
     saveAccount: (number, name, bank) => q(`INSERT INTO bank_accounts (number, name, bank) VALUES (?,?,?)
       ON CONFLICT(number) DO UPDATE SET name=excluded.name, bank=excluded.bank`).run(number, name, bank),

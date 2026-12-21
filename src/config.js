@@ -8,6 +8,7 @@ export function loadConfig(env = process.env) {
     botToken: env.TELEGRAM_BOT_TOKEN || '',
     webhookSecret: env.SEPAY_WEBHOOK_SECRET || '',
     apiKey: env.SEPAY_API_KEY || '',
+    apiToken: (env.SEPAY_API_TOKEN || '').trim(),
     maxSkew: Number(env.SEPAY_MAX_SKEW || 300),
   };
   const errors = [];

@@ -85,7 +85,7 @@ export function createBot({ token, store, publicUrl = '', apiBase = 'https://api
       const list = store.accounts().filter((a) => !allowed.length || allowed.includes(a.account));
       if (!list.length) return 'Chưa có dữ liệu số dư.';
       return '💰 <b>Số dư theo giao dịch gần nhất</b>\n\n' + list.map((a) => `🏦 ${esc(a.gateway)} · <code>${esc(a.account)}</code>${a.name ? ` · ${esc(a.name)}` : ''}\n`
-        + (a.known ? `<b>${money(a.known.balance)}</b> (lúc ${esc(viDate(a.known.date))})` : 'Ngân hàng không cung cấp số dư')).join('\n\n');
+        + (a.known ? `<b>${money(a.known.balance)}</b> (lúc ${esc(viDate(a.known.date))})` : a.linked ? `<b>${money(a.linked.balance)}</b> (SePay, cập nhật ${esc(viDate(vnTime(a.linked.synced_at)))})` : 'Ngân hàng không cung cấp số dư')).join('\n\n');
     }
     return null;
   }

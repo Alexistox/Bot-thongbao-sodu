@@ -28,6 +28,7 @@ tr:last-child td{border-bottom:0}th{font-size:.8125rem;color:var(--mute);font-we
 .note{border:1px solid var(--accent);border-radius:6px;padding:10px 14px;margin-bottom:16px}.note.bad{border-color:var(--out)}
 .login{max-width:360px;margin:14vh auto 0}.login form{display:grid;gap:14px}
 dl{display:grid;grid-template-columns:minmax(120px,auto) 1fr;gap:8px 20px;margin:0}dt{color:var(--mute)}dd{margin:0;overflow-wrap:anywhere}
+.facts{margin:12px 0}
 .login label.check{min-height:0}
 fieldset{border:0;border-top:1px solid var(--line);margin:16px 0 0;padding:14px 0 0;min-width:0}legend{float:left;width:100%;font-weight:600;margin-bottom:10px}legend+*{clear:both}
 .pick{position:relative}.pick summary{list-style:none;cursor:pointer;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 34px 7px 10px;min-height:40px;width:min(360px,100%);font-size:1rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -45,8 +46,8 @@ form:not(:has([name=mode][value=custom]:checked)) .custom{display:none}form:not(
 `;
 
 const page = (title, body, current) => `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css?v=2"><link rel="icon" href="data:,"></head><body>
-${current ? `<header><b>Báo số dư</b>${[['/', 'Giao dịch'], ['/chats', 'Chat nhận tin'], ['/accounts', 'Tài khoản'], ['/status', 'Kết nối']]
+<title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css?v=3"><link rel="icon" href="data:,"></head><body>
+${current ? `<header><b>Báo số dư</b>${[['/', 'Giao dịch'], ['/chats', 'Chat nhận tin'], ['/accounts', 'Tài khoản ngân hàng'], ['/status', 'Kết nối']]
     .map(([h, t]) => `<a href="${h}"${h === current ? ' aria-current="page"' : ''}>${t}</a>`).join('')}<form method="post" action="/logout"><button class="plain">Đăng xuất</button></form></header>` : ''}
 <main>${body}</main>${current === '/chats' ? '<script src="/app.js?v=2"></script>' : ''}</body></html>`;
 
@@ -61,8 +62,9 @@ export const error = (message) => page('Lỗi', `<div class="card"><h1>Không th
 export function transactions({ filter, summary, page: n, pages, accounts, rows }) {
   const link = (extra) => esc('?' + new URLSearchParams({ ...Object.fromEntries(Object.entries(filter).filter(([, v]) => v)), ...extra }));
   const cards = accounts.map((a) => `<div class="card"><div class="mute">${esc(a.gateway)} · ${esc(a.account)}</div>${a.name ? `<div>${esc(a.name)}</div>` : ''}
-    ${a.known ? `<div class="big">${money(a.known.balance)}</div><div class="mute">Lúc ${esc(viDate(a.known.date))}</div>` : '<div>Chưa có số dư</div><div class="mute">Ngân hàng không gửi số dư kèm giao dịch</div>'}</div>`).join('');
-  const body = rows.map((t) => `<tr><td class="nowrap">${esc(viDate(t.date))}</td><td class="nowrap">${esc(t.gateway)}<div class="mute">${esc(t.account)}${t.sub_account ? `<br>TK ảo ${esc(t.sub_account)}` : ''}</div></td>
+    ${a.known ? `<div class="big">${money(a.known.balance)}</div><div class="mute">Lúc ${esc(viDate(a.known.date))}</div>` : a.linked ? `<div class="big">${money(a.linked.balance)}</div><div class="mute">Theo SePay lúc ${time(a.linked.synced_at)}</div>` : '<div>Chưa có số dư</div><div class="mute">Ngân hàng không gửi số dư kèm giao dịch</div>'}</div>`).join('');
+  const names = new Map(accounts.map((a) => [a.account, a.name]));
+  const body = rows.map((t) => `<tr><td class="nowrap">${esc(viDate(t.date))}</td><td class="nowrap">${esc(t.gateway)}<div class="mute">${esc(t.account)}${names.get(t.account) ? `<br>${esc(names.get(t.account))}` : ''}${t.sub_account ? `<br>TK ảo ${esc(t.sub_account)}` : ''}</div></td>
     <td class="num ${t.type}"><b>${signed(t)}</b></td><td class="num">${t.balance ? money(t.balance) : '<span class="mute">Không có</span>'}</td>
     <td class="content">${esc(t.content || t.description)}<div class="mute">${esc([t.code, t.reference].filter(Boolean).join(' · '))}</div></td></tr>`).join('');
   const filtered = Object.values(filter).some(Boolean);
@@ -90,7 +92,7 @@ function accountPicker(c, accounts) {
 <label class="check"><input type="radio" name="scope" value="some"${some ? ' checked' : ''}>Chỉ các tài khoản được chọn</label>
 ${all.map((a) => `<label class="check"><input type="checkbox" name="account" value="${esc(a.number)}" data-label="${esc(a.name || a.number)}"${some && chosen.includes(a.number) ? ' checked' : ''}>
 <span><b>${esc(a.number)}</b>${a.virtual ? ' (TK ảo)' : ''}<br><span class="mute">${esc([a.name || 'Chưa đặt tên', a.bank].filter(Boolean).join(' · '))}</span></span></label>`).join('')}
-</div></details><div class="mute">Đặt tên hoặc thêm tài khoản ở trang <a href="/accounts">Tài khoản</a>.</div>`;
+</div></details><div class="mute">Đặt tên hoặc thêm tài khoản ở trang <a href="/accounts">Tài khoản ngân hàng</a>.</div>`;
 }
 
 function chatCard(c, { accounts, preview, notice }) {
@@ -130,13 +132,26 @@ ${list.map((c) => chatCard(draft?.id === c.id ? { ...draft, failed: c.failed } :
 <div class="mute">Bot phải có sẵn trong nhóm. Gõ <code>/id</code> trong nhóm để xem ID.</div></form>`, '/chats');
 }
 
-export function accounts({ accounts: list, done }) {
-  const fields = (a) => `<label>Tên tài khoản<input name="name" maxlength="100" value="${esc(a?.name)}" placeholder="Ví dụ: Nguyen Van A"></label><label>Ngân hàng<input name="bank" maxlength="50" value="${esc(a?.bank)}"></label>`;
-  return page('Tài khoản', `<h1>Tài khoản</h1>${done === 'save' || done === 'delete' ? `<p class="note" role="status">${done === 'save' ? 'Đã lưu tài khoản.' : 'Đã xóa thông tin tài khoản.'}</p>` : ''}
-<p>Tài khoản tự hiện ở đây khi có giao dịch đầu tiên. SePay không gửi tên chủ tài khoản, nên bạn tự đặt tên.</p>
-${list.map((a) => `<form class="card" method="post" action="/accounts"><input type="hidden" name="number" value="${esc(a.number)}"><b>${esc(a.number)}</b>${a.virtual ? ' <span class="mute">Tài khoản ảo</span>' : ''}
-<div class="fields">${fields(a)}<button class="main" name="action" value="save">Lưu</button>${a.used ? '' : '<button class="plain" name="action" value="delete">Xóa</button>'}</div></form>`).join('') || '<div class="card">Chưa có tài khoản nào.</div>'}
-<h2>Thêm tài khoản</h2><form class="card" method="post" action="/accounts"><div class="fields"><label>Số tài khoản<input name="number" required maxlength="40"></label>${fields()}<button class="main" name="action" value="save">Thêm</button></div></form>`, '/accounts');
+function accountCard(a) {
+  return `<form class="card" method="post" action="/accounts"><input type="hidden" name="number" value="${esc(a.number)}">
+<b>${esc(a.name || 'Chưa có tên')}</b> <span class="mute">${esc([a.number, a.bank_full || a.bank, a.virtual ? 'Tài khoản ảo' : ''].filter(Boolean).join(' · '))}</span>
+${a.linked ? `<dl class="facts"><dt>Trạng thái</dt><dd class="${a.active ? 'in' : 'out'}">${a.active ? 'Đang hoạt động' : 'Tạm khóa'}</dd>
+<dt>Chủ tài khoản</dt><dd>${esc(a.holder || 'SePay không có tên')}</dd>${a.label ? `<dt>Tên gợi nhớ</dt><dd>${esc(a.label)}</dd>` : ''}
+<dt>Số dư trên SePay</dt><dd>${a.balance ? money(a.balance) : 'Không có'}</dd><dt>Giao dịch gần nhất</dt><dd>${a.last_transaction ? esc(viDate(a.last_transaction)) : 'Chưa có'}</dd></dl>` : ''}
+<div class="fields"><label>Tên tự đặt<input name="name" maxlength="100" value="${esc(a.custom_name)}" placeholder="${esc(a.holder || 'Ví dụ: Nguyen Van A')}"></label>
+${a.linked ? '' : `<label>Ngân hàng<input name="bank" maxlength="50" value="${esc(a.bank)}"></label>`}<button name="action" value="save">Lưu</button>${a.used || a.linked ? '' : '<button class="plain" name="action" value="delete">Xóa</button>'}</div></form>`;
+}
+
+export function accounts({ accounts: list, sync, done }) {
+  const messages = { save: 'Đã lưu tài khoản.', delete: 'Đã xóa thông tin tài khoản.', sync: 'Đã cập nhật từ SePay.' };
+  const linked = list.filter((a) => a.linked), others = list.filter((a) => !a.linked);
+  return page('Tài khoản ngân hàng', `<h1>Tài khoản ngân hàng</h1>${Object.hasOwn(messages, done || '') ? `<p class="note" role="status">${messages[done]}</p>` : ''}
+${sync.error ? `<p class="note bad" role="alert">${esc(sync.error)}</p>` : ''}
+<h2>Đang liên kết với SePay</h2>
+${sync.enabled ? `<form class="row" method="post" action="/accounts"><span class="mute">${sync.at ? `Cập nhật lúc ${time(sync.at)}, tự làm mới mỗi 30 phút` : 'Chưa cập nhật được'}</span><button name="action" value="sync">Cập nhật từ SePay</button></form>${linked.map(accountCard).join('') || '<div class="card">SePay chưa trả về tài khoản nào.</div>'}`
+    : `<div class="card">Để lấy tên chủ tài khoản từ SePay, cần một API Token. Webhook không gửi kèm tên.<ol><li>Trên my.sepay.vn, vào Cấu hình Công ty, API Access, bấm Thêm API.</li><li>Dán token vào dòng <code>SEPAY_API_TOKEN=</code> trong file <code>.env</code> trên VPS.</li><li>Khởi động lại bot.</li></ol></div>${linked.map(accountCard).join('')}`}
+${others.length ? `<h2>${sync.at ? 'Không có trong danh sách SePay' : 'Từ giao dịch và tự thêm'}</h2>${others.map(accountCard).join('')}` : ''}
+<h2>Thêm tài khoản thủ công</h2><form class="card" method="post" action="/accounts"><div class="fields"><label>Số tài khoản<input name="number" required maxlength="40"></label><label>Tên tài khoản<input name="name" maxlength="100"></label><label>Ngân hàng<input name="bank" maxlength="50"></label><button class="main" name="action" value="save">Thêm</button></div></form>`, '/accounts');
 }
 
 export function status({ config, webhook, bot, problems }) {

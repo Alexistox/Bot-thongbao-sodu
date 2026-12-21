@@ -57,6 +57,10 @@ Tạo webhook trên [my.sepay.vn](https://my.sepay.vn):
 
 Chép khóa vào `SEPAY_WEBHOOK_SECRET` (HMAC) hoặc `SEPAY_API_KEY` trong `.env`, khởi động lại, rồi bấm **Gửi thử** trên SePay. Trang **Kết nối** cho biết webhook gần nhất được nhận hay bị từ chối và vì sao.
 
+## Tên chủ tài khoản
+
+Webhook không gửi tên chủ tài khoản. Để lấy tên và danh sách tài khoản đang liên kết, tạo API Token ở my.sepay.vn (Cấu hình Công ty > API Access), điền vào `SEPAY_API_TOKEN` trong `.env` rồi khởi động lại. Danh sách tự làm mới mỗi 30 phút.
+
 ## Gắn chat Telegram
 
 Nhắn `/start` cho bot, hoặc thêm bot vào nhóm/kênh. Mở trang **Chat nhận tin**, bật *Cho phép nhận thông báo* rồi lưu. Chat chưa duyệt không xem được dữ liệu nào. Cũng có thể thêm chat bằng ID khi bot đã ở trong nhóm.
