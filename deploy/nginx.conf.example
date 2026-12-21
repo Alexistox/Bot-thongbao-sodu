@@ -1,0 +1,15 @@
+# Thay sodu.example.com bằng tên miền của bạn, sau đó chạy certbot để thêm HTTPS.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name sodu.example.com;
+
+    client_max_body_size 1m;
+
+    location / {
+        proxy_pass http://127.0.0.1:3900;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 35s;
+    }
+}

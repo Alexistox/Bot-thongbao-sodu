@@ -1,0 +1,12 @@
+{
+  "name": "bot-thongbao-sodu",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Website và bot Telegram báo biến động số dư qua webhook SePay",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test test/*.test.js"
+  }
+}
