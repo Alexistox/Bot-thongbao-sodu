@@ -1,4 +1,6 @@
+import { accountList } from './db.js';
 import { esc, money, signed, viDate, vnTime } from './format.js';
+import { MAX_TEMPLATE, PRESETS, VARIABLES } from './template.js';
 
 export const css = `
 :root{color-scheme:light dark;--bg:light-dark(#f5f6f4,#141816);--card:light-dark(#fff,#1c211f);--text:light-dark(#1b211e,#e6ebe8);--mute:light-dark(#5d6862,#9aa69f);--line:light-dark(#dde2de,#313835);--accent:light-dark(#0b6b4f,#5cc9a2);--on-accent:light-dark(#fff,#10201a);--in:light-dark(#0b6b4f,#5cc9a2);--out:light-dark(#b3372b,#f0897e)}
@@ -26,25 +28,39 @@ tr:last-child td{border-bottom:0}th{font-size:.8125rem;color:var(--mute);font-we
 .note{border:1px solid var(--accent);border-radius:6px;padding:10px 14px;margin-bottom:16px}.note.bad{border-color:var(--out)}
 .login{max-width:360px;margin:14vh auto 0}.login form{display:grid;gap:14px}
 dl{display:grid;grid-template-columns:minmax(120px,auto) 1fr;gap:8px 20px;margin:0}dt{color:var(--mute)}dd{margin:0;overflow-wrap:anywhere}
+.login label.check{min-height:0}
+fieldset{border:0;border-top:1px solid var(--line);margin:16px 0 0;padding:14px 0 0;min-width:0}legend{float:left;width:100%;font-weight:600;margin-bottom:10px}legend+*{clear:both}
+.pick{position:relative}.pick summary{list-style:none;cursor:pointer;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 34px 7px 10px;min-height:40px;width:min(360px,100%);font-size:1rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick summary::-webkit-details-marker{display:none}.pick summary::after{content:"▾";float:right;margin-right:-22px;color:var(--mute)}
+.pick .list{border:1px solid var(--line);border-radius:6px;background:var(--bg);margin-top:4px;max-height:280px;overflow-y:auto;width:min(460px,100%);padding:4px 12px}
+.list label.check{padding:7px 0;align-items:flex-start;border-top:1px solid var(--line)}.list label.check:first-child,.list .first{border-top:0}
+input[type=radio]{min-height:0;width:18px;height:18px;accent-color:var(--accent)}.check input{flex:none;margin:2px 0 0;padding:0}
+.editor{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:10px}.editor>*{min-width:0}
+textarea{font:.9rem/1.5 ui-monospace,monospace;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;width:100%;min-height:230px;resize:vertical}
+.tools{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}.tools button,.tools select{min-height:36px;padding:4px 11px}
+.bubble{background:var(--bg);border:1px solid var(--line);border-radius:6px 14px 14px 14px;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:4px}.bubble code{color:var(--accent)}
+form:not(:has([name=mode][value=custom]:checked)) .custom{display:none}form:not(:has([name=mode][value=custom]:checked)) .editor{grid-template-columns:minmax(0,1fr)}
+[name=name]{width:240px}[hidden]{display:none}
+@media(max-width:760px){.editor{grid-template-columns:minmax(0,1fr)}}
 `;
 
 const page = (title, body, current) => `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css"><link rel="icon" href="data:,"></head><body>
-${current ? `<header><b>Báo số dư</b>${[['/', 'Giao dịch'], ['/chats', 'Chat nhận tin'], ['/status', 'Kết nối']]
+<title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css?v=2"><link rel="icon" href="data:,"></head><body>
+${current ? `<header><b>Báo số dư</b>${[['/', 'Giao dịch'], ['/chats', 'Chat nhận tin'], ['/accounts', 'Tài khoản'], ['/status', 'Kết nối']]
     .map(([h, t]) => `<a href="${h}"${h === current ? ' aria-current="page"' : ''}>${t}</a>`).join('')}<form method="post" action="/logout"><button class="plain">Đăng xuất</button></form></header>` : ''}
-<main>${body}</main></body></html>`;
+<main>${body}</main>${current === '/chats' ? '<script src="/app.js?v=2"></script>' : ''}</body></html>`;
 
 const option = (v, text, cur) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(text)}</option>`;
 const time = (ms) => esc(viDate(vnTime(ms)));
 
 export const login = (error) => page('Đăng nhập', `<div class="card login"><h1>Báo số dư</h1>${error ? `<p class="note bad" role="alert">${esc(error)}</p>` : ''}
-<form method="post" action="/login"><label>Mật khẩu<input type="password" name="password" required autofocus autocomplete="current-password"></label><button class="main">Đăng nhập</button></form></div>`);
+<form method="post" action="/login"><input name="username" value="admin" autocomplete="username" hidden><label>Mật khẩu<input type="password" name="password" required autofocus autocomplete="current-password"></label><label class="check"><input type="checkbox" name="remember" checked>Luôn giữ đăng nhập trên máy này</label><button class="main">Đăng nhập</button></form></div>`);
 
 export const error = (message) => page('Lỗi', `<div class="card"><h1>Không thực hiện được</h1><p>${esc(message)}</p><a href="/">Về trang giao dịch</a></div>`);
 
 export function transactions({ filter, summary, page: n, pages, accounts, rows }) {
   const link = (extra) => esc('?' + new URLSearchParams({ ...Object.fromEntries(Object.entries(filter).filter(([, v]) => v)), ...extra }));
-  const cards = accounts.map((a) => `<div class="card"><div class="mute">${esc(a.gateway)} · ${esc(a.account)}</div>
+  const cards = accounts.map((a) => `<div class="card"><div class="mute">${esc(a.gateway)} · ${esc(a.account)}</div>${a.name ? `<div>${esc(a.name)}</div>` : ''}
     ${a.known ? `<div class="big">${money(a.known.balance)}</div><div class="mute">Lúc ${esc(viDate(a.known.date))}</div>` : '<div>Chưa có số dư</div><div class="mute">Ngân hàng không gửi số dư kèm giao dịch</div>'}</div>`).join('');
   const body = rows.map((t) => `<tr><td class="nowrap">${esc(viDate(t.date))}</td><td class="nowrap">${esc(t.gateway)}<div class="mute">${esc(t.account)}${t.sub_account ? `<br>TK ảo ${esc(t.sub_account)}` : ''}</div></td>
     <td class="num ${t.type}"><b>${signed(t)}</b></td><td class="num">${t.balance ? money(t.balance) : '<span class="mute">Không có</span>'}</td>
@@ -52,7 +68,7 @@ export function transactions({ filter, summary, page: n, pages, accounts, rows }
   const filtered = Object.values(filter).some(Boolean);
   return page('Giao dịch', `<h1>Giao dịch</h1>${cards ? `<div class="accounts">${cards}</div>` : ''}
 <form class="filters" method="get"><label>Tìm nội dung, mã<input type="search" name="q" value="${esc(filter.q)}"></label>
-<label>Tài khoản<select name="account">${option('', 'Tất cả', filter.account)}${accounts.map((a) => option(a.account, `${a.gateway} ${a.account}`, filter.account)).join('')}</select></label>
+<label>Tài khoản<select name="account">${option('', 'Tất cả', filter.account)}${accounts.map((a) => option(a.account, `${a.gateway} ${a.account} ${a.name}`.trim(), filter.account)).join('')}</select></label>
 <label>Loại<select name="type">${option('', 'Tất cả', filter.type)}${option('in', 'Tiền vào', filter.type)}${option('out', 'Tiền ra', filter.type)}</select></label>
 <label>Từ ngày<input type="date" name="from" value="${esc(filter.from)}"></label><label>Đến ngày<input type="date" name="to" value="${esc(filter.to)}"></label>
 <button class="main">Lọc</button>${filtered ? '<a href="/">Bỏ lọc</a>' : ''}</form>
@@ -62,22 +78,65 @@ export function transactions({ filter, summary, page: n, pages, accounts, rows }
 ${pages > 1 ? `<nav class="row" aria-label="Phân trang"><span>${n > 1 ? `<a href="${link({ page: n - 1 })}">Trang trước</a>` : ''}</span><span class="mute">Trang ${n}/${pages}</span><span>${n < pages ? `<a href="${link({ page: n + 1 })}">Trang sau</a>` : ''}</span></nav>` : ''}`, '/');
 }
 
-export function chats({ chats: list, bot, done }) {
-  const messages = { save: 'Đã lưu cài đặt.', delete: 'Đã xóa chat.', test: 'Đã đưa tin thử vào hàng gửi.' };
-  const handle = bot.username ? `<a href="https://t.me/${esc(bot.username)}">@${esc(bot.username)}</a>` : 'bot';
-  return page('Chat nhận tin', `<h1>Chat nhận tin</h1>${messages[done] ? `<p class="note" role="status">${messages[done]}</p>` : ''}
-<p>Nhắn <code>/start</code> cho ${handle}, hoặc thêm bot vào nhóm hay kênh. Chat sẽ hiện ở đây để bạn duyệt.</p>
-${list.map((c) => `<form class="card" method="post" action="/chats"><input type="hidden" name="id" value="${esc(c.id)}">
-<b>${esc(c.title)}</b> <span class="mute">${c.kind === 'private' ? 'Cá nhân' : c.kind === 'channel' ? 'Kênh' : 'Nhóm'} · ${esc(c.id)}</span>
+const kindName = (kind) => (kind === 'private' ? 'Cá nhân' : kind === 'channel' ? 'Kênh' : 'Nhóm');
+
+function accountPicker(c, accounts) {
+  const chosen = accountList(c.accounts), some = c.some ?? chosen.length > 0;
+  const known = new Set(accounts.map((a) => a.number));
+  const all = [...accounts, ...chosen.filter((n) => !known.has(n)).map((number) => ({ number, name: '', bank: '' }))];
+  const picked = all.filter((a) => chosen.includes(a.number));
+  return `<details class="pick"><summary>${esc(some ? picked.map((a) => a.name || a.number).join(', ') || 'Chưa chọn tài khoản' : 'Tất cả tài khoản')}</summary><div class="list">
+<label class="check first"><input type="radio" name="scope" value="all"${some ? '' : ' checked'}>Tất cả tài khoản</label>
+<label class="check"><input type="radio" name="scope" value="some"${some ? ' checked' : ''}>Chỉ các tài khoản được chọn</label>
+${all.map((a) => `<label class="check"><input type="checkbox" name="account" value="${esc(a.number)}" data-label="${esc(a.name || a.number)}"${some && chosen.includes(a.number) ? ' checked' : ''}>
+<span><b>${esc(a.number)}</b>${a.virtual ? ' (TK ảo)' : ''}<br><span class="mute">${esc([a.name || 'Chưa đặt tên', a.bank].filter(Boolean).join(' · '))}</span></span></label>`).join('')}
+</div></details><div class="mute">Đặt tên hoặc thêm tài khoản ở trang <a href="/accounts">Tài khoản</a>.</div>`;
+}
+
+function chatCard(c, { accounts, preview, notice }) {
+  const custom = c.custom ?? !!c.template;
+  return `<form class="card chat" method="post" action="/chats"><input type="hidden" name="id" value="${esc(c.id)}">
+${notice ? `<p class="note${notice.bad ? ' bad' : ''}" role="${notice.bad ? 'alert' : 'status'}">${esc(notice.text)}</p>` : ''}
+<b>${esc(c.name || c.title)}</b> <span class="mute">${kindName(c.kind)}${c.name ? ` · trên Telegram: ${esc(c.title)}` : ''}</span>
 ${c.approved ? '' : '<div class="out">Chưa nhận thông báo</div>'}${c.failed ? `<div class="out">${c.failed} tin gửi lỗi, xem trang <a href="/status">Kết nối</a></div>` : ''}
+<div class="fields"><label>Tên hiển thị<input name="name" value="${esc(c.name || c.title)}" maxlength="100"></label>
+<label>ID chat<input name="new_id" value="${esc(c.new_id ?? c.id)}" required></label><button name="action" value="test">Kiểm tra và gửi tin mẫu</button></div>
 <div class="fields"><label class="check"><input type="checkbox" name="approved"${c.approved ? ' checked' : ''}>Cho phép nhận thông báo</label>
 <label class="check"><input type="checkbox" name="show_balance"${c.show_balance ? ' checked' : ''}>Hiện số dư</label></div>
-<div class="fields"><label>Loại giao dịch<select name="direction">${option('both', 'Cả vào và ra', c.direction)}${option('in', 'Chỉ tiền vào', c.direction)}${option('out', 'Chỉ tiền ra', c.direction)}</select></label>
-<label>Số tiền từ (đ)<input name="min_amount" inputmode="numeric" value="${c.min_amount}"></label>
-<label>Chỉ các tài khoản<input name="accounts" value="${esc(c.accounts)}" placeholder="Trống là tất cả"></label>
-<label>Nội dung có chứa<input name="keyword" value="${esc(c.keyword)}" placeholder="Trống là tất cả"></label></div>
-<div class="fields"><button class="main" name="action" value="save">Lưu</button>${c.approved ? '<button name="action" value="test">Gửi tin thử</button>' : ''}<button class="plain" name="action" value="delete">Xóa chat</button></div></form>`).join('')
-    || '<div class="card">Chưa có chat nào.</div>'}`, '/chats');
+<fieldset><legend>Tài khoản được báo</legend>${accountPicker(c, accounts)}</fieldset>
+<fieldset><legend>Điều kiện</legend><div class="fields"><label>Loại giao dịch<select name="direction">${option('both', 'Cả vào và ra', c.direction)}${option('in', 'Chỉ tiền vào', c.direction)}${option('out', 'Chỉ tiền ra', c.direction)}</select></label>
+<label>Số tiền từ (đ)<input name="min_amount" inputmode="numeric" value="${esc(c.min_amount)}"></label>
+<label>Nội dung có chứa<input name="keyword" value="${esc(c.keyword)}" placeholder="Trống là tất cả"></label></div></fieldset>
+<fieldset><legend>Mẫu tin nhắn</legend><div class="fields"><label class="check"><input type="radio" name="mode" value="default"${custom ? '' : ' checked'}>Mặc định</label>
+<label class="check"><input type="radio" name="mode" value="custom"${custom ? ' checked' : ''}>Tùy chỉnh</label></div>
+<div class="editor"><div class="custom"><div class="tools">${PRESETS.map(([n, t]) => `<button type="button" data-preset="${esc(t)}">${n}</button>`).join('')}
+<button type="button" data-wrap="b" aria-label="In đậm"><b>B</b></button><button type="button" data-wrap="i" aria-label="In nghiêng"><i>I</i></button><button type="button" data-wrap="code" aria-label="Chữ dạng mã">&lt;&gt;</button>
+<select data-insert aria-label="Chèn biến"><option value="">Chèn biến</option>${Object.entries(VARIABLES).map(([k, [d]]) => `<option value="{{${k}}}">${esc(d)}</option>`).join('')}</select></div>
+<textarea name="template" maxlength="${MAX_TEMPLATE}" aria-label="Nội dung mẫu tin" spellcheck="false">
+${esc(custom ? c.template : PRESETS[0][1])}</textarea><div class="mute">Dòng nào chỉ có biến không có dữ liệu sẽ tự ẩn, ví dụ số dư khi bạn tắt Hiện số dư.</div></div>
+<div><div class="mute">Xem trước</div><div class="bubble" aria-live="polite">${preview(c)}</div><div class="out" data-error hidden></div></div></div></fieldset>
+<div class="fields"><button class="main" name="action" value="save">Lưu</button><button class="plain" name="action" value="delete" formnovalidate data-confirm="Xóa chat này và mọi cài đặt của nó?">Xóa chat</button></div></form>`;
+}
+
+export function chats({ chats: list, accounts, bot, done, draft, notice, adding, preview }) {
+  const messages = { save: 'Đã lưu cài đặt.', delete: 'Đã xóa chat.', add: 'Đã thêm chat. Chọn tài khoản, bật "Cho phép nhận thông báo" rồi bấm Lưu.' };
+  const handle = bot.username ? `<a href="https://t.me/${esc(bot.username)}">@${esc(bot.username)}</a>` : 'bot';
+  const top = notice && !notice.chat ? notice : Object.hasOwn(messages, done || '') ? { text: messages[done] } : null;
+  return page('Chat nhận tin', `<h1>Chat nhận tin</h1>${top ? `<p class="note${top.bad ? ' bad' : ''}" role="${top.bad ? 'alert' : 'status'}">${esc(top.text)}</p>` : ''}
+<p>Nhắn <code>/start</code> cho ${handle}, hoặc thêm bot vào nhóm hay kênh. Chat sẽ hiện ở đây để bạn duyệt.</p>
+${list.map((c) => chatCard(draft?.id === c.id ? { ...draft, failed: c.failed } : c, { accounts, preview, notice: notice?.chat === c.id ? notice : null })).join('') || '<div class="card">Chưa có chat nào.</div>'}
+<h2>Thêm chat bằng ID</h2><form class="card" method="post" action="/chats"><div class="fields"><label>ID chat<input name="new_id" required placeholder="-100xxxxxxxxxx" value="${esc(adding?.id)}"></label>
+<label>Tên hiển thị<input name="name" maxlength="100" placeholder="Trống là tên trên Telegram" value="${esc(adding?.name)}"></label><button class="main" name="action" value="add">Kiểm tra và thêm</button></div>
+<div class="mute">Bot phải có sẵn trong nhóm. Gõ <code>/id</code> trong nhóm để xem ID.</div></form>`, '/chats');
+}
+
+export function accounts({ accounts: list, done }) {
+  const fields = (a) => `<label>Tên tài khoản<input name="name" maxlength="100" value="${esc(a?.name)}" placeholder="Ví dụ: Nguyen Van A"></label><label>Ngân hàng<input name="bank" maxlength="50" value="${esc(a?.bank)}"></label>`;
+  return page('Tài khoản', `<h1>Tài khoản</h1>${done === 'save' || done === 'delete' ? `<p class="note" role="status">${done === 'save' ? 'Đã lưu tài khoản.' : 'Đã xóa thông tin tài khoản.'}</p>` : ''}
+<p>Tài khoản tự hiện ở đây khi có giao dịch đầu tiên. SePay không gửi tên chủ tài khoản, nên bạn tự đặt tên.</p>
+${list.map((a) => `<form class="card" method="post" action="/accounts"><input type="hidden" name="number" value="${esc(a.number)}"><b>${esc(a.number)}</b>${a.virtual ? ' <span class="mute">Tài khoản ảo</span>' : ''}
+<div class="fields">${fields(a)}<button class="main" name="action" value="save">Lưu</button>${a.used ? '' : '<button class="plain" name="action" value="delete">Xóa</button>'}</div></form>`).join('') || '<div class="card">Chưa có tài khoản nào.</div>'}
+<h2>Thêm tài khoản</h2><form class="card" method="post" action="/accounts"><div class="fields"><label>Số tài khoản<input name="number" required maxlength="40"></label>${fields()}<button class="main" name="action" value="save">Thêm</button></div></form>`, '/accounts');
 }
 
 export function status({ config, webhook, bot, problems }) {

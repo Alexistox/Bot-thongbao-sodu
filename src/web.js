@@ -1,12 +1,18 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { checkAuth, parsePayload, safeEqual } from './sepay.js';
-import { txMessage } from './format.js';
+import { ACCOUNT_PATTERN, accountList } from './db.js';
+import { txMessage, vnTime } from './format.js';
+import { renderTemplate, templateError } from './template.js';
 import * as views from './views.js';
+import { readFileSync } from 'node:fs';
 
 const SESSION_MS = 30 * 86400e3;
+// Trình duyệt giới hạn cookie tối đa 400 ngày; mỗi lần mở web phiên ghi nhớ được gia hạn lại từ đầu.
+const REMEMBER_MS = 400 * 86400e3;
 const PAGE_SIZE = 50;
 const LOGIN_WINDOW_MS = 15 * 60e3, LOGIN_MAX = 10;
+const clientScript = readFileSync(new URL('./client.js', import.meta.url));
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 
 class HttpError extends Error {
@@ -32,7 +38,7 @@ export function createApp({ config, store, bot, log = console }) {
     res.writeHead(status, {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
       'referrer-policy': 'same-origin',
-      'content-security-policy': "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      'content-security-policy': "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
       ...headers,
     });
     res.end(body);
@@ -43,6 +49,12 @@ export function createApp({ config, store, bot, log = console }) {
   const sid = (req) => /(?:^|;\s*)sid=([\w-]+)/.exec(req.headers.cookie || '')?.[1];
   // Ứng dụng chỉ nghe ở loopback, X-Real-IP do nginx ghi đè.
   const clientIp = (req) => req.headers['x-real-ip'] || req.socket.remoteAddress;
+
+  function messageFor(chat, t, test = false) {
+    const options = { showBalance: !!chat.show_balance, accountName: store.accountName(t.account) };
+    const custom = chat.template && renderTemplate(chat.template, t, options);
+    return custom ? (test ? '🧪 <b>Tin thử</b>\n' : '') + custom : txMessage(t, { ...options, test });
+  }
 
   async function onWebhook(req, res) {
     const reject = (status, reason) => {
@@ -58,8 +70,8 @@ export function createApp({ config, store, bot, log = console }) {
 
     if (tx.id === 0) {
       // "Gửi thử" của SePay dùng id giả: báo tin nhưng không lưu vào sổ giao dịch.
-      for (const c of store.approvedChats()) store.enqueue(c.id, txMessage(tx, { showBalance: !!c.show_balance, test: true }));
-    } else if (!store.saveTransaction(tx, (t, chat) => txMessage(t, { showBalance: !!chat.show_balance }))) {
+      for (const c of store.approvedChats()) store.enqueue(c.id, messageFor(c, tx, true));
+    } else if (!store.saveTransaction(tx, (t, chat) => messageFor(chat, t))) {
       log.log(`[sepay] bỏ qua giao dịch trùng id=${tx.id}`);
     }
     webhook.lastOk = { at: Date.now(), id: tx.id };
@@ -81,8 +93,9 @@ export function createApp({ config, store, bot, log = console }) {
     attempts.delete(ip);
     const token = randomBytes(32).toString('base64url');
     // Gắn phiên với mật khẩu để đổi mật khẩu là mọi phiên cũ hết hiệu lực.
-    store.addSession(hash(token + config.adminPassword), now + SESSION_MS);
-    redirect(res, '/', { 'set-cookie': cookie(token, SESSION_MS / 1000) });
+    const remember = form.has('remember'), ms = remember ? REMEMBER_MS : SESSION_MS;
+    store.addSession(hash(token + config.adminPassword), now + ms, remember);
+    redirect(res, '/', { 'set-cookie': cookie(token, ms / 1000) });
   }
 
   const readFilter = (p) => {
@@ -102,26 +115,109 @@ export function createApp({ config, store, bot, log = console }) {
     res.end('\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n'));
   }
 
+  const readForm = async (req) => new URLSearchParams((await readBody(req, 65536)).toString());
+
+  /** Giao dịch giả để xem trước và gửi thử, dùng tài khoản thật đầu tiên mà chat được nhận. */
+  function sampleTx(chat) {
+    const allowed = accountList(chat.accounts);
+    const a = store.accountDirectory().find((x) => !x.virtual && (!allowed.length || allowed.includes(x.number)));
+    return {
+      id: 103896, gateway: a?.bank || 'Vietcombank', date: vnTime(), account: a?.number || allowed[0] || '0071000888888', sub_account: '', code: 'HD1029148',
+      content: 'TRAN ANH DUONG chuyen tien', type: 'in', description: '', amount: 20735000, balance: 43807917, reference: '171298.050723.020002',
+    };
+  }
+  const preview = (chat) => messageFor(chat, sampleTx(chat));
+
+  function chatsPage(res, status, extra = {}) {
+    html(res, status, views.chats({ chats: store.chats(), accounts: store.accountDirectory(), bot: bot.state, preview, ...extra }));
+  }
+
+  /** Hỏi Telegram và đổi lỗi thành câu người dùng hiểu được. */
+  async function findChat(id) {
+    if (!/^(-?\d{1,20}|@\w{4,64})$/.test(id)) throw new HttpError(400, 'ID chat không hợp lệ. ID nhóm thường có dạng -100xxxxxxxxxx.');
+    try { return await bot.lookup(id); } catch (e) {
+      if (e.code === 400 || e.code === 403) throw new HttpError(400, `Bot không thấy chat ${id}. Kiểm tra lại ID và chắc rằng bot đã được thêm vào nhóm. (Telegram: ${e.message})`);
+      throw new HttpError(502, e.message);
+    }
+  }
+
+  function readChatForm(f, chat) {
+    const min = (f.get('min_amount') || '0').replace(/[.,\s]/g, '');
+    const name = (f.get('name') || '').trim().slice(0, 100);
+    const custom = f.get('mode') === 'custom', some = f.get('scope') === 'some';
+    const draft = {
+      ...chat, new_id: (f.get('new_id') || '').trim(), name: name === chat.title ? '' : name,
+      approved: f.has('approved'), show_balance: f.has('show_balance'),
+      direction: ['in', 'out'].includes(f.get('direction')) ? f.get('direction') : 'both',
+      accounts: some ? f.getAll('account').filter((a) => ACCOUNT_PATTERN.test(a)).join(' ') : '',
+      keyword: (f.get('keyword') || '').trim(), min_amount: min,
+      template: custom ? (f.get('template') || '').replace(/\r\n?/g, '\n') : '', custom, some,
+    };
+    let problem = null;
+    if (!/^\d{1,15}$/.test(min)) problem = 'Số tiền tối thiểu không hợp lệ.';
+    // Danh sách trống nghĩa là "tất cả", nên không được để việc bỏ chọn hết thành mở cho tất cả.
+    else if (some && !draft.accounts) problem = 'Hãy chọn ít nhất một tài khoản, hoặc chọn "Tất cả tài khoản".';
+    else if (custom) problem = templateError(draft.template);
+    if (!problem) draft.min_amount = Number(min);
+    return { draft, problem };
+  }
+
   async function onChatForm(req, res) {
-    const f = new URLSearchParams((await readBody(req, 65536)).toString());
+    const f = await readForm(req);
+    const action = f.get('action');
+    if (action === 'add') {
+      const id = (f.get('new_id') || '').trim();
+      try {
+        const found = await findChat(id);
+        if (store.chat(found.id)) throw new HttpError(400, `Chat ${found.title} đã có trong danh sách.`);
+        const chat = store.registerChat(found.id, found.title, found.kind);
+        if (!chat) throw new HttpError(400, 'Có quá nhiều chat chờ duyệt. Hãy xóa bớt.');
+        const name = (f.get('name') || '').trim().slice(0, 100);
+        store.updateChat(found.id, { ...chat, name: name === found.title ? '' : name });
+      } catch (e) {
+        if (!(e instanceof HttpError)) throw e;
+        return chatsPage(res, e.status, { notice: { bad: true, text: e.message }, adding: { id, name: f.get('name') || '' } });
+      }
+      return redirect(res, '/chats?done=add');
+    }
     const chat = store.chat(f.get('id') || '');
     if (!chat) throw new HttpError(404, 'Không tìm thấy chat');
-    const action = f.get('action');
-    if (action === 'delete') store.deleteChat(chat.id);
-    else if (action === 'test') {
-      if (!chat.approved) throw new HttpError(400, 'Hãy duyệt chat trước khi gửi thử');
-      store.enqueue(chat.id, '✅ Tin nhắn thử: chat này đã kết nối với bot báo số dư.');
-      bot.drain();
-    } else if (action === 'save') {
-      const min = (f.get('min_amount') || '0').replace(/[.,\s]/g, '');
-      if (!/^\d{1,15}$/.test(min)) throw new HttpError(400, 'Số tiền tối thiểu không hợp lệ');
-      store.updateChat(chat.id, {
-        approved: f.has('approved'), show_balance: f.has('show_balance'),
-        direction: ['in', 'out'].includes(f.get('direction')) ? f.get('direction') : 'both',
-        accounts: (f.get('accounts') || '').trim(), keyword: (f.get('keyword') || '').trim(), min_amount: Number(min),
-      });
-    } else throw new HttpError(400, 'Thao tác không hợp lệ');
-    redirect(res, `/chats?done=${action}`);
+    if (action === 'delete') {
+      store.deleteChat(chat.id);
+      return redirect(res, '/chats?done=delete');
+    }
+    if (action !== 'save' && action !== 'test') throw new HttpError(400, 'Thao tác không hợp lệ');
+
+    const { draft, problem } = readChatForm(f, chat);
+    try {
+      if (problem) throw new HttpError(400, problem);
+      const target = draft.new_id || chat.id;
+      if (action === 'test') {
+        const found = await findChat(target);
+        try { await bot.send(found.id, messageFor(draft, sampleTx(draft), true)); } catch (e) {
+          throw new HttpError(400, `Thấy "${found.title}" nhưng không gửi được tin. (Telegram: ${e.message})`);
+        }
+        return chatsPage(res, 200, { draft, notice: { chat: chat.id, text: `Kết nối được với "${found.title}" và đã gửi tin mẫu. Cài đặt chưa được lưu, bấm Lưu nếu bạn có thay đổi.` } });
+      }
+      const found = target === chat.id ? null : await findChat(target);
+      if (found && found.id !== chat.id && store.chat(found.id)) throw new HttpError(400, `Chat "${found.title}" đã có trong danh sách, không thể dùng trùng ID.`);
+      if (!store.chat(chat.id)) throw new HttpError(404, 'Chat đã bị xóa trong lúc lưu.');
+      store.updateChat(chat.id, draft);
+      if (found && found.id !== chat.id) store.changeChatId(chat.id, found.id, found.title, found.kind);
+    } catch (e) {
+      if (!(e instanceof HttpError)) throw e;
+      return chatsPage(res, e.status, { draft, notice: { chat: chat.id, bad: true, text: e.message } });
+    }
+    redirect(res, '/chats?done=save');
+  }
+
+  async function onAccountForm(req, res) {
+    const f = await readForm(req);
+    const number = (f.get('number') || '').trim();
+    if (!ACCOUNT_PATTERN.test(number)) throw new HttpError(400, 'Số tài khoản chỉ gồm chữ, số, dấu chấm hoặc gạch ngang.');
+    if (f.get('action') === 'delete') store.deleteAccount(number);
+    else store.saveAccount(number, (f.get('name') || '').trim().slice(0, 100), (f.get('bank') || '').trim().slice(0, 50));
+    redirect(res, `/accounts?done=${f.get('action') === 'delete' ? 'delete' : 'save'}`);
   }
 
   async function route(req, res) {
@@ -133,6 +229,10 @@ export function createApp({ config, store, bot, log = console }) {
       res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'public, max-age=300' });
       return res.end(views.css);
     }
+    if (key === 'GET /app.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=300' });
+      return res.end(clientScript);
+    }
     // Chống CSRF: form phải được gửi từ chính website này.
     if (req.method === 'POST') {
       const origin = req.headers.origin;
@@ -141,8 +241,11 @@ export function createApp({ config, store, bot, log = console }) {
     if (key === 'POST /login') return onLogin(req, res);
     const token = sid(req);
     const session = token && hash(token + config.adminPassword);
-    if (!session || !store.hasSession(session)) {
-      return key === 'GET /login' ? html(res, 200, views.login()) : redirect(res, '/login');
+    const current = session && store.session(session);
+    if (!current) return key === 'GET /login' ? html(res, 200, views.login()) : redirect(res, '/login');
+    if (current.remember && current.expires_at < Date.now() + REMEMBER_MS - 86400e3) {
+      store.renewSession(session, Date.now() + REMEMBER_MS);
+      res.setHeader('set-cookie', cookie(token, REMEMBER_MS / 1000));
     }
     switch (key) {
       case 'GET /login': return redirect(res, '/');
@@ -159,8 +262,16 @@ export function createApp({ config, store, bot, log = console }) {
         }));
       }
       case 'GET /export.csv': return csv(res, readFilter(url.searchParams));
-      case 'GET /chats': return html(res, 200, views.chats({ chats: store.chats(), bot: bot.state, done: url.searchParams.get('done') }));
+      case 'GET /chats': return chatsPage(res, 200, { done: url.searchParams.get('done') });
       case 'POST /chats': return onChatForm(req, res);
+      case 'POST /preview': {
+        const f = await readForm(req);
+        const template = f.get('mode') === 'custom' ? f.get('template') || '' : '';
+        const problem = f.get('mode') === 'custom' && templateError(template);
+        return json(res, 200, problem ? { error: problem } : { html: preview({ template, show_balance: f.has('show_balance'), accounts: f.getAll('account').join(' ') }) });
+      }
+      case 'GET /accounts': return html(res, 200, views.accounts({ accounts: store.accountDirectory(), done: url.searchParams.get('done') }));
+      case 'POST /accounts': return onAccountForm(req, res);
       case 'GET /status': return html(res, 200, views.status({ config, webhook, bot: bot.state, problems: store.outboxProblems() }));
       case 'POST /retry':
         store.retryFailed();

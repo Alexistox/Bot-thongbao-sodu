@@ -11,11 +11,11 @@ export const viDate = (s) => {
 
 const cut = (s, max) => (s.length > max ? s.slice(0, max) + '…' : s);
 
-export function txMessage(tx, { showBalance = true, test = false } = {}) {
+export function txMessage(tx, { showBalance = true, test = false, accountName = '' } = {}) {
   const lines = [];
   if (test) lines.push('🧪 <b>Giao dịch thử từ SePay</b>');
   lines.push(`${tx.type === 'in' ? '🟢 Tiền vào' : '🔴 Tiền ra'}: <b>${signed(tx)}</b>`);
-  lines.push(`🏦 ${esc(tx.gateway)} · <code>${esc(tx.account)}</code>`);
+  lines.push(`🏦 ${esc(tx.gateway)} · <code>${esc(tx.account)}</code>${accountName ? ` · ${esc(accountName)}` : ''}`);
   if (tx.sub_account) lines.push(`👤 Tài khoản ảo: <code>${esc(tx.sub_account)}</code>`);
   lines.push(`🕒 ${esc(viDate(tx.date))}`);
   lines.push(`📝 ${esc(cut(tx.content || tx.description || '(không có nội dung)', 1000))}`);

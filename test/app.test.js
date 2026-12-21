@@ -7,6 +7,11 @@ import { openStore } from '../src/db.js';
 import { createBot } from '../src/telegram.js';
 import { createApp } from '../src/web.js';
 import { loadConfig } from '../src/config.js';
+import { PRESETS, renderTemplate, templateError } from '../src/template.js';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const quiet = { log() {}, error() {} };
 const SECRET = 'bi-mat';
@@ -19,6 +24,10 @@ async function setup(t, over = {}) {
   const sent = [], replies = [];
   const tg = createServer(async (req, res) => {
     let b = ''; for await (const c of req) b += c;
+    if (req.url.endsWith('/getChat')) {
+      const id = String(JSON.parse(b).chat_id);
+      return res.end(JSON.stringify(id.startsWith('-100') ? { ok: true, result: { id: Number(id), type: 'supergroup', title: 'Nhóm ' + id } } : { ok: false, error_code: 400, description: 'chat not found' }));
+    }
     if (!req.url.endsWith('/sendMessage')) return res.end('{"ok":true,"result":[]}');
     const r = replies.shift();
     if (!r) sent.push(JSON.parse(b));
@@ -160,3 +169,96 @@ test('số dư lấy theo thời gian giao dịch dù webhook đến sai thứ t
 });
 
 test('cấu hình thiếu bị chặn', () => assert.throws(() => loadConfig({}), /ADMIN_PASSWORD/));
+
+const TX = { id: 5, gateway: 'ACB', date: '2024-07-02 11:08:33', account: '123', sub_account: '', code: '', content: 'A <b> & B', type: 'out', description: '', amount: 20735000, balance: 900000, reference: 'R1' };
+
+test('mẫu tin: thay biến, ẩn dòng trống, chặn thẻ và biến sai', () => {
+  const opt = { showBalance: true, accountName: 'NGUYEN A' };
+  assert.equal(renderTemplate('Tiền {{vao_hay_ra}} <code>{{cong_hay_tru}}{{ amount }} đ</code>\nMã: {{code}}\n{{account_name}}\n{{transaction_content}}', TX, opt),
+    'Tiền ra <code>-20.735.000 đ</code>\nNGUYEN A\nA &lt;b&gt; &amp; B');
+  assert.equal(renderTemplate('SD {{accumulated}}\nx', TX, { showBalance: false }), 'x');
+  assert.equal(renderTemplate('SD {{accumulated}}', TX, { showBalance: false }), null);
+  assert.equal(renderTemplate('<script>1 < 2 & 3</script> <a href="https://x.vn/?a=1">x</a>', TX, opt), '&lt;script&gt;1 &lt; 2 &amp; 3&lt;/script&gt; <a href="https://x.vn/?a=1">x</a>');
+  assert.equal(renderTemplate('<b>{{code}}\n{{amount}}</b>', TX, opt), '<b>\n20.735.000</b>');
+  assert.match(templateError('<b>x'), /chưa được đóng/);
+  assert.match(templateError('<b><i>x</b></i>'), /sai chỗ/);
+  assert.match(templateError('{{constructor}}'), /Không có biến/);
+  assert.match(templateError(' '), /trống/);
+  for (const [n, t] of PRESETS) assert.equal(templateError(t), null, n);
+});
+
+test('chat: đổi tên, đổi ID, chọn tài khoản, mẫu riêng và gửi thử', async (t) => {
+  const s = await setup(t); s.chat('-1001');
+  s.store.saveAccount('1017588888', 'NGUYEN VAN A', 'VCB');
+  const c = await s.login();
+  const save = (o) => s.form('/chats', { id: '-1001', new_id: '-1001', action: 'save', approved: 'on', scope: 'all', mode: 'default', ...o }, c);
+  // Chọn "một số tài khoản" mà không chọn gì thì không được thành "tất cả".
+  assert.equal((await save({ scope: 'some' })).status, 400);
+  assert.equal((await save({ mode: 'custom', template: '<b>x' })).status, 400);
+  assert.equal((await save({ new_id: '-55' })).status, 400);
+  assert.equal(s.store.chat('-1001').name, '');
+  const tested = await save({ action: 'test', new_id: '-1002', mode: 'custom', template: 'MAU {{account_name}}' });
+  assert.equal(tested.status, 200);
+  assert.match(await tested.text(), /Kết nối được với/);
+  assert.equal(s.sent.at(-1).chat_id, '-1002');
+  assert.match(s.sent.at(-1).text, /MAU NGUYEN VAN A/);
+  assert.equal(s.store.chat('-1001').template, '');
+  s.store.enqueue('-1001', 'cũ');
+  assert.equal((await save({ new_id: '-1002', name: 'Kế toán', scope: 'some', account: '1017588888', mode: 'custom', template: '{{account_name}} {{amount}}' })).status, 303);
+  assert.equal(s.store.chat('-1001'), undefined);
+  assert.equal(s.store.chat('-1002').name, 'Kế toán');
+  s.sent.length = 0;
+  await s.hook(payload()); await s.hook(payload({ id: 2, accountNumber: '999' }));
+  assert.deepEqual(s.sent.map((m) => [m.chat_id, m.text]), [['-1002', 'NGUYEN VAN A 5.000.000']]);
+  s.store.registerChat('-1002', 'Tên Telegram mới', 'supergroup');
+  assert.equal(s.store.chat('-1002').name, 'Kế toán');
+  s.chat('-1003');
+  assert.equal((await s.form('/chats', { id: '-1003', new_id: '-1002', action: 'save' }, c)).status, 400);
+  assert.equal((await s.form('/chats', { new_id: '-1004', action: 'add' }, c)).status, 303);
+  assert.equal(s.store.chat('-1004').approved, 0);
+  assert.equal((await s.form('/chats', { new_id: '44', action: 'add' }, c)).status, 400);
+});
+
+test('xem trước và trang tài khoản không cho chèn mã', async (t) => {
+  const s = await setup(t); const c = await s.login();
+  assert.equal((await s.form('/preview', { mode: 'default' })).headers.get('location'), '/login');
+  const p = async (o) => (await s.form('/preview', o, c)).json();
+  assert.match((await p({ mode: 'custom', template: '<img src=x onerror=1>{{amount}}' })).html, /^&lt;img/);
+  assert.match((await p({ mode: 'custom', template: '{{sai}}' })).error, /sai/);
+  assert.equal((await s.form('/accounts', { number: '777', name: '<script>', bank: 'MB', action: 'save' }, c)).status, 303);
+  assert.equal((await s.form('/accounts', { number: '7 7', action: 'save' }, c)).status, 400);
+  const get = async (path) => (await fetch(s.base + path, { headers: { cookie: c } })).text();
+  s.chat('1');
+  for (const path of ['/accounts', '/chats']) assert.match(await get(path), /&lt;script&gt;/);
+  assert.doesNotMatch(await get('/accounts'), /<script>/);
+});
+
+test('ghi nhớ đăng nhập: cookie 400 ngày và tự gia hạn', async (t) => {
+  const s = await setup(t);
+  const r = await s.form('/login', { password: 'mat-khau-rat-dai', remember: 'on' });
+  assert.match(r.headers.get('set-cookie'), /Max-Age=34560000/);
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  const open = () => fetch(s.base + '/', { headers: { cookie }, redirect: 'manual' });
+  assert.equal((await open()).headers.get('set-cookie'), null);
+  s.store.db.prepare('UPDATE sessions SET expires_at=?').run(Date.now() + 86400e3);
+  assert.match((await open()).headers.get('set-cookie'), /Max-Age=34560000/);
+  assert.ok(s.store.db.prepare('SELECT expires_at e FROM sessions').get().e > Date.now() + 399 * 86400e3);
+  assert.match((await s.form('/logout', {}, cookie)).headers.get('set-cookie'), /Max-Age=0/);
+  assert.equal((await open()).status, 303);
+});
+
+test('nâng cấp cơ sở dữ liệu của phiên bản đầu, giữ nguyên dữ liệu', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sodu-')); t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, 'a.db'), old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, direction TEXT NOT NULL DEFAULT 'both',
+    accounts TEXT NOT NULL DEFAULT '', keyword TEXT NOT NULL DEFAULT '', min_amount INTEGER NOT NULL DEFAULT 0, show_balance INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+    CREATE TABLE sessions (token TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+    INSERT INTO chats (id,title,kind,approved,created_at) VALUES ('1','A','private',1,1); INSERT INTO sessions VALUES ('t', 9999999999999);`);
+  old.close();
+  for (let i = 0; i < 2; i++) {
+    const s = openStore(path);
+    assert.equal(s.approvedChats()[0].template, '');
+    assert.equal(s.session('t').remember, 0);
+    s.close();
+  }
+});

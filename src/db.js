@@ -38,7 +38,18 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox(status, next_at);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bank_accounts (
+  number TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', bank TEXT NOT NULL DEFAULT ''
+);
 `;
+
+// Cột thêm sau phiên bản đầu, bổ sung vào cơ sở dữ liệu đã có.
+const ADDED_COLUMNS = [
+  ['chats', 'name', "TEXT NOT NULL DEFAULT ''"], // tên tự đặt, trống thì dùng tên trên Telegram
+  ['chats', 'template', "TEXT NOT NULL DEFAULT ''"], // trống là mẫu mặc định
+  ['sessions', 'remember', 'INTEGER NOT NULL DEFAULT 0'],
+];
+export const ACCOUNT_PATTERN = /^[\w.-]{1,40}$/;
 
 const MAX_PENDING_CHATS = 100;
 
@@ -56,6 +67,9 @@ export function openStore(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   db.exec(SCHEMA);
+  for (const [table, column, type] of ADDED_COLUMNS) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
   const cache = new Map();
   const q = (sql) => cache.get(sql) || cache.set(sql, db.prepare(sql)).get(sql);
 
@@ -109,10 +123,23 @@ export function openStore(path) {
     accounts() {
       return q('SELECT account, MAX(date) AS last_date FROM transactions GROUP BY account ORDER BY account').all().map((a) => ({
         ...a,
+        name: store.accountName(a.account),
         gateway: q('SELECT gateway FROM transactions WHERE account=? ORDER BY date DESC, id DESC LIMIT 1').get(a.account).gateway,
         known: q('SELECT balance, date FROM transactions WHERE account=? AND balance<>0 ORDER BY date DESC, id DESC LIMIT 1').get(a.account),
       }));
     },
+    accountName: (number) => q('SELECT name FROM bank_accounts WHERE number=?').get(number)?.name || '',
+    /** Mọi tài khoản đã khai báo hoặc từng có giao dịch, kể cả tài khoản ảo. */
+    accountDirectory: () => q(`SELECT n.number, MAX(n.virtual) AS virtual, MAX(n.used) AS used, COALESCE(b.name,'') AS name,
+        COALESCE(NULLIF(b.bank,''), MAX(n.gateway), '') AS bank
+      FROM (SELECT account AS number, gateway, 0 AS virtual, 1 AS used FROM transactions
+        UNION SELECT sub_account, gateway, 1, 1 FROM transactions WHERE sub_account<>''
+        UNION SELECT number, NULL, 0, 0 FROM bank_accounts) n
+      LEFT JOIN bank_accounts b ON b.number=n.number GROUP BY n.number ORDER BY MAX(n.virtual), n.number`).all()
+      .filter((a) => ACCOUNT_PATTERN.test(a.number)),
+    saveAccount: (number, name, bank) => q(`INSERT INTO bank_accounts (number, name, bank) VALUES (?,?,?)
+      ON CONFLICT(number) DO UPDATE SET name=excluded.name, bank=excluded.bank`).run(number, name, bank),
+    deleteAccount: (number) => q('DELETE FROM bank_accounts WHERE number=?').run(number),
     chats: () => q(`SELECT c.*, (SELECT COUNT(*) FROM outbox o WHERE o.chat_id=c.id AND o.status='failed') AS failed
       FROM chats c ORDER BY approved, created_at DESC`).all(),
     approvedChats: () => q('SELECT * FROM chats WHERE approved=1').all(),
@@ -129,8 +156,15 @@ export function openStore(path) {
       return store.chat(id);
     },
     updateChat(id, c) {
-      q('UPDATE chats SET approved=?, direction=?, accounts=?, keyword=?, min_amount=?, show_balance=? WHERE id=?')
-        .run(c.approved ? 1 : 0, c.direction, c.accounts, c.keyword, c.min_amount, c.show_balance ? 1 : 0, String(id));
+      q('UPDATE chats SET approved=?, direction=?, accounts=?, keyword=?, min_amount=?, show_balance=?, name=?, template=? WHERE id=?')
+        .run(c.approved ? 1 : 0, c.direction, c.accounts, c.keyword, c.min_amount, c.show_balance ? 1 : 0, c.name || '', c.template || '', String(id));
+    },
+    /** Trỏ cài đặt của một chat sang chat Telegram khác. Tin chưa gửi của chat cũ bị bỏ. */
+    changeChatId(from, to, title, kind) {
+      tx(() => {
+        q('DELETE FROM outbox WHERE chat_id=?').run(String(from));
+        q('UPDATE chats SET id=?, title=?, kind=? WHERE id=?').run(String(to), title, kind, String(from));
+      });
     },
     blockChat: (id) => q('UPDATE chats SET approved=0 WHERE id=?').run(String(id)),
     deleteChat: (id) => q('DELETE FROM chats WHERE id=?').run(String(id)),
@@ -144,11 +178,12 @@ export function openStore(path) {
     markSent: (id) => q("UPDATE outbox SET status='sent', error='' WHERE id=?").run(id),
     markFailed: (id, error) => q("UPDATE outbox SET status='failed', attempts=attempts+1, error=? WHERE id=?").run(error, id),
     markRetry: (id, error, nextAt) => q('UPDATE outbox SET attempts=attempts+1, error=?, next_at=? WHERE id=?').run(error, nextAt, id),
-    outboxProblems: () => q(`SELECT o.*, c.title FROM outbox o JOIN chats c ON c.id=o.chat_id
+    outboxProblems: () => q(`SELECT o.*, COALESCE(NULLIF(c.name,''), c.title) AS title FROM outbox o JOIN chats c ON c.id=o.chat_id
       WHERE o.status='failed' OR (o.status='pending' AND o.attempts>0) ORDER BY o.id DESC LIMIT 20`).all(),
     retryFailed: () => q("UPDATE outbox SET status='pending', attempts=0, next_at=? WHERE status='failed'").run(Date.now()),
-    addSession: (token, expires) => q('INSERT INTO sessions VALUES (?,?)').run(token, expires),
-    hasSession: (token) => !!q('SELECT 1 FROM sessions WHERE token=? AND expires_at>?').get(token, Date.now()),
+    addSession: (token, expires, remember = false) => q('INSERT INTO sessions (token, expires_at, remember) VALUES (?,?,?)').run(token, expires, remember ? 1 : 0),
+    session: (token) => q('SELECT * FROM sessions WHERE token=? AND expires_at>?').get(token, Date.now()),
+    renewSession: (token, expires) => q('UPDATE sessions SET expires_at=? WHERE token=?').run(expires, token),
     dropSession: (token) => q('DELETE FROM sessions WHERE token=?').run(token),
     cleanup() {
       q('DELETE FROM sessions WHERE expires_at<=?').run(Date.now());

@@ -84,10 +84,18 @@ export function createBot({ token, store, publicUrl = '', apiBase = 'https://api
       const allowed = accountList(chat.accounts);
       const list = store.accounts().filter((a) => !allowed.length || allowed.includes(a.account));
       if (!list.length) return 'Chưa có dữ liệu số dư.';
-      return '💰 <b>Số dư theo giao dịch gần nhất</b>\n\n' + list.map((a) => `🏦 ${esc(a.gateway)} · <code>${esc(a.account)}</code>\n`
+      return '💰 <b>Số dư theo giao dịch gần nhất</b>\n\n' + list.map((a) => `🏦 ${esc(a.gateway)} · <code>${esc(a.account)}</code>${a.name ? ` · ${esc(a.name)}` : ''}\n`
         + (a.known ? `<b>${money(a.known.balance)}</b> (lúc ${esc(viDate(a.known.date))})` : 'Ngân hàng không cung cấp số dư')).join('\n\n');
     }
     return null;
+  }
+
+  const chatTitle = (c) => c.title || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.username || String(c.id);
+
+  /** Hỏi Telegram về một chat: bot chỉ đọc được chat mà nó đã tham gia. */
+  async function lookup(id) {
+    const c = await call('getChat', { chat_id: id });
+    return { id: String(c.id), title: chatTitle(c), kind: c.type };
   }
 
   async function handleUpdate(u) {
@@ -95,7 +103,7 @@ export function createBot({ token, store, publicUrl = '', apiBase = 'https://api
     const msg = u.message || u.channel_post;
     const c = (member || msg)?.chat;
     if (!c) return;
-    const title = c.title || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.username || String(c.id);
+    const title = chatTitle(c);
     if (member) {
       if (['left', 'kicked'].includes(member.new_chat_member.status)) store.blockChat(c.id);
       else if (c.type !== 'private') store.registerChat(c.id, title, c.type);
@@ -141,7 +149,7 @@ export function createBot({ token, store, publicUrl = '', apiBase = 'https://api
   }
 
   return {
-    state, drain, handleUpdate,
+    state, drain, handleUpdate, lookup, send,
     start() {
       poll();
       timer = setInterval(drain, 1000);

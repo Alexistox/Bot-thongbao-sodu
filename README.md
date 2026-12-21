@@ -4,6 +4,8 @@ Website và bot Telegram báo biến động số dư ngân hàng, nhận dữ l
 
 - Báo tiền vào, tiền ra tới chat cá nhân, nhóm hoặc kênh Telegram
 - Mỗi chat có bộ lọc riêng: tài khoản, loại giao dịch, số tiền tối thiểu, từ khóa, ẩn số dư
+- Mẫu tin nhắn riêng cho từng chat, dùng biến `{{amount}}` kiểu SePay, có xem trước
+- Đặt tên tài khoản, đổi tên và ID chat, gửi tin mẫu để kiểm tra kết nối
 - Website xem, tìm, lọc giao dịch và tải CSV
 - Lệnh bot: `/sodu`, `/homnay`, `/thang`, `/gd`, `/id`
 - Bỏ qua webhook trùng, tự gửi lại khi Telegram lỗi
@@ -57,7 +59,9 @@ Chép khóa vào `SEPAY_WEBHOOK_SECRET` (HMAC) hoặc `SEPAY_API_KEY` trong `.en
 
 ## Gắn chat Telegram
 
-Nhắn `/start` cho bot, hoặc thêm bot vào nhóm/kênh. Mở trang **Chat nhận tin**, bật *Cho phép nhận thông báo* rồi lưu. Chat chưa duyệt không xem được dữ liệu nào.
+Nhắn `/start` cho bot, hoặc thêm bot vào nhóm/kênh. Mở trang **Chat nhận tin**, bật *Cho phép nhận thông báo* rồi lưu. Chat chưa duyệt không xem được dữ liệu nào. Cũng có thể thêm chat bằng ID khi bot đã ở trong nhóm.
+
+Mẫu tin cho phép các thẻ `b i u s code pre a`. Dòng mà mọi biến đều không có dữ liệu sẽ tự ẩn.
 
 ## Cần biết
 
