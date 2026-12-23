@@ -7,6 +7,7 @@ const number = (n) => money(n).slice(0, -2);
 /** Biến dùng được trong mẫu tin. Tên trùng với SePay ở những biến SePay có công bố. */
 export const VARIABLES = {
   vao_hay_ra: ['"vào" hoặc "ra"', (t) => (t.type === 'in' ? 'vào' : 'ra')],
+  thu_hay_chi: ['"收入" hoặc "支出" (tiếng Trung)', (t) => (t.type === 'in' ? '收入' : '支出')],
   cong_hay_tru: ['Dấu + hoặc -', (t) => (t.type === 'in' ? '+' : '-')],
   amount: ['Số tiền', (t) => number(t.amount)],
   amount_in: ['Tiền vào (0 nếu là tiền ra)', (t) => number(t.type === 'in' ? t.amount : 0)],
@@ -45,6 +46,22 @@ export const PRESETS = [
   ['Mẫu 3', `<b>{{cong_hay_tru}}{{amount}} đ</b> · {{bank_name}} {{account_name}}
 {{transaction_content}}
 Số dư: {{accumulated}} đ`],
+  ['中文 (Tiếng Trung)', `有新交易!
+- {{thu_hay_chi}}: <code>{{cong_hay_tru}}{{amount}} VND</code>
+- 账号: <code>{{account_number}}</code> ({{bank_name}})
+- 户名: <b>{{account_name}}</b>
+- 时间: <code>{{transaction_date}}</code>
+- 余额: <code>{{accumulated}} VND</code>
+- 参考号: <code>{{reference_number}}</code>
+- 转账内容: <code>{{transaction_content}}</code>`],
+  ['Việt + 中文', `Có giao dịch mới! / 有新交易!
+- Tiền {{vao_hay_ra}} / {{thu_hay_chi}}: <code>{{cong_hay_tru}}{{amount}} đ</code>
+- Tài khoản / 账号: <code>{{account_number}}</code> ({{bank_name}})
+- Tên / 户名: <b>{{account_name}}</b>
+- Lúc / 时间: <code>{{transaction_date}}</code>
+- Số dư / 余额: <code>{{accumulated}} đ</code>
+- Mã tham chiếu / 参考号: <code>{{reference_number}}</code>
+- Nội dung CK / 转账内容: <code>{{transaction_content}}</code>`],
 ];
 
 const TOKEN = /<(\/?)(b|strong|i|em|u|s|code|pre)>|<a href="(https?:\/\/[^"<>\s]+)">|<(\/)(a)>/gi;

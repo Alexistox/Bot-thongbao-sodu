@@ -200,6 +200,11 @@ test('mẫu tin: thay biến, ẩn dòng trống, chặn thẻ và biến sai', 
   assert.match(templateError('{{constructor}}'), /Không có biến/);
   assert.match(templateError(' '), /trống/);
   for (const [n, t] of PRESETS) assert.equal(templateError(t), null, n);
+  const zh = PRESETS.find(([n]) => n.startsWith('中文'))[1];
+  const giao = { id: 1, type: 'in', amount: 50000, balance: 0, account: '1', gateway: 'ACB', sub_account: '', date: '2026-12-23 08:00:00', content: 'x', description: '', code: '', reference: '' };
+  assert.match(renderTemplate(zh, giao, { showBalance: true }), /收入: <code>\+50\.000 VND/);
+  assert.match(renderTemplate(zh, { ...giao, type: 'out' }, { showBalance: true }), /支出: <code>-50\.000 VND/);
+  assert.doesNotMatch(renderTemplate(zh, giao, { showBalance: true }), /余额|户名|参考号/);
 });
 
 test('chat: đổi tên, đổi ID, chọn tài khoản, mẫu riêng và gửi thử', async (t) => {
