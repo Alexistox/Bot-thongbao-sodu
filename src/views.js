@@ -41,15 +41,18 @@ textarea{font:.9rem/1.5 ui-monospace,monospace;color:var(--text);background:var(
 .tools{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}.tools button,.tools select{min-height:36px;padding:4px 11px}
 .bubble{background:var(--bg);border:1px solid var(--line);border-radius:6px 14px 14px 14px;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:4px}.bubble code{color:var(--accent)}
 form:not(:has([name=mode][value=custom]:checked)) .custom{display:none}form:not(:has([name=mode][value=custom]:checked)) .editor{grid-template-columns:minmax(0,1fr)}
+.fold{padding:0}.fold>summary{list-style:none;cursor:pointer;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-radius:8px}.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::after{content:"▾";color:var(--mute)}.fold[open]>summary::after{content:"▴"}.fold>summary>span{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline;min-width:0;overflow-wrap:anywhere}
+.fold[open]>summary{border-bottom:1px solid var(--line);border-radius:8px 8px 0 0}.fold>form{padding:14px 16px}
 [name=name]{width:240px}[hidden]{display:none}
 @media(max-width:760px){.editor{grid-template-columns:minmax(0,1fr)}}
 `;
 
 const page = (title, body, current) => `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css?v=3"><link rel="icon" href="data:,"></head><body>
+<title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css?v=4"><link rel="icon" href="data:,"></head><body>
 ${current ? `<header><b>Báo số dư</b>${[['/', 'Giao dịch'], ['/chats', 'Chat nhận tin'], ['/accounts', 'Tài khoản ngân hàng'], ['/bots', 'Bot Telegram'], ['/sepay', 'Tài khoản SePay'], ['/status', 'Kết nối']]
     .map(([h, t]) => `<a href="${h}"${h === current ? ' aria-current="page"' : ''}>${t}</a>`).join('')}<form method="post" action="/logout"><button class="plain">Đăng xuất</button></form></header>` : ''}
-<main>${body}</main>${current === '/chats' || current === '/bots' || current === '/sepay' ? '<script src="/app.js?v=3"></script>' : ''}</body></html>`;
+<main>${body}</main>${current === '/chats' || current === '/bots' || current === '/sepay' ? '<script src="/app.js?v=4"></script>' : ''}</body></html>`;
 
 const option = (v, text, cur) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(text)}</option>`;
 const time = (ms) => esc(viDate(vnTime(ms)));
@@ -98,12 +101,16 @@ ${all.map((a) => `<label class="check"><input type="checkbox" name="account" val
 const botName = (b) => (b.username ? `@${b.username}` : `Bot ${b.hint}`);
 const botPicker = (bots, current) => `<label>Bot gửi tin<select name="bot_id">${bots.map((b) => option(String(b.id), botName(b), String(current ?? bots[0].id))).join('')}</select></label>`;
 
-function chatCard(c, { accounts, bots, preview, notice }) {
+function chatCard(c, saved, { accounts, bots, preview, notice }) {
   const custom = c.custom ?? !!c.template;
-  return `<form class="card chat" method="post" action="/chats"><input type="hidden" name="id" value="${esc(c.id)}">
+  const bot = bots.find((b) => b.id === saved.bot_id);
+  // Dòng thu gọn hiện dữ liệu đã lưu; phần sửa bên trong có thể đang giữ thay đổi chưa lưu.
+  return `<details class="card fold"${notice ? ' open' : ''}><summary><span><b>${esc(saved.name || saved.title)}</b>
+<span class="mute"><code>${esc(saved.chat_id)}</code>${bot ? ` · ${esc(botName(bot))}` : ''}</span>
+${saved.approved ? '' : '<span class="out">Chưa nhận thông báo</span>'}${saved.failed ? `<span class="out">${saved.failed} tin gửi lỗi</span>` : ''}</span></summary>
+<form class="chat" method="post" action="/chats"><input type="hidden" name="id" value="${esc(c.id)}">
 ${notice ? `<p class="note${notice.bad ? ' bad' : ''}" role="${notice.bad ? 'alert' : 'status'}">${esc(notice.text)}</p>` : ''}
-<b>${esc(c.name || c.title)}</b> <span class="mute">${kindName(c.kind)}${c.name ? ` · trên Telegram: ${esc(c.title)}` : ''}</span>
-${c.approved ? '' : '<div class="out">Chưa nhận thông báo</div>'}${c.failed ? `<div class="out">${c.failed} tin gửi lỗi, xem trang <a href="/status">Kết nối</a></div>` : ''}
+<div class="mute">${kindName(c.kind)}${c.name ? ` · trên Telegram: ${esc(c.title)}` : ''}</div>${saved.failed ? `<div>${saved.failed} tin gửi lỗi, xem trang <a href="/status">Kết nối</a></div>` : ''}
 <div class="fields"><label>Tên hiển thị<input name="name" value="${esc(c.name || c.title)}" maxlength="100"></label>
 <label>ID chat<input name="new_id" value="${esc(c.new_id ?? c.chat_id)}" required></label>${botPicker(bots, c.bot_id)}<button name="action" value="test">Kiểm tra và gửi tin mẫu</button></div>
 <div class="fields"><label class="check"><input type="checkbox" name="approved"${c.approved ? ' checked' : ''}>Cho phép nhận thông báo</label>
@@ -120,16 +127,16 @@ ${c.approved ? '' : '<div class="out">Chưa nhận thông báo</div>'}${c.failed
 <textarea name="template" maxlength="${MAX_TEMPLATE}" aria-label="Nội dung mẫu tin" spellcheck="false">
 ${esc(custom ? c.template : PRESETS[0][1])}</textarea><div class="mute">Dòng nào chỉ có biến không có dữ liệu sẽ tự ẩn, ví dụ số dư khi bạn tắt Hiện số dư.</div></div>
 <div><div class="mute">Xem trước</div><div class="bubble" aria-live="polite">${preview(c)}</div><div class="out" data-error hidden></div></div></div></fieldset>
-<div class="fields"><button class="main" name="action" value="save">Lưu</button><button class="plain" name="action" value="delete" formnovalidate data-confirm="Xóa chat này và mọi cài đặt của nó?">Xóa chat</button></div></form>`;
+<div class="fields"><button class="main" name="action" value="save">Lưu</button><button class="plain" name="action" value="delete" formnovalidate data-confirm="Xóa chat này và mọi cài đặt của nó?">Xóa chat</button></div></form></details>`;
 }
 
 export function chats({ chats: list, accounts, bots, done, draft, notice, adding, preview }) {
-  const messages = { save: 'Đã lưu cài đặt.', delete: 'Đã xóa chat.', add: 'Đã thêm chat. Chọn tài khoản, bật "Cho phép nhận thông báo" rồi bấm Lưu.' };
+  const messages = { save: 'Đã lưu cài đặt.', delete: 'Đã xóa chat.', add: 'Đã thêm chat. Bấm vào chat để chọn tài khoản, bật "Cho phép nhận thông báo" rồi bấm Lưu.' };
   const handle = bots.filter((b) => b.username).map((b) => `<a href="https://t.me/${esc(b.username)}">@${esc(b.username)}</a>`).join(', ') || 'bot';
   const top = notice && !notice.chat ? notice : Object.hasOwn(messages, done || '') ? { text: messages[done] } : null;
   return page('Chat nhận tin', `<h1>Chat nhận tin</h1>${top ? `<p class="note${top.bad ? ' bad' : ''}" role="${top.bad ? 'alert' : 'status'}">${esc(top.text)}</p>` : ''}
-<p>Nhắn <code>/start</code> cho ${handle}, hoặc thêm bot vào nhóm hay kênh. Chat sẽ hiện ở đây để bạn duyệt.</p>
-${list.map((c) => chatCard(draft?.id === c.id ? { ...draft, failed: c.failed } : c, { accounts, bots, preview, notice: notice?.chat === c.id ? notice : null })).join('') || '<div class="card">Chưa có chat nào.</div>'}
+<p>Nhắn <code>/start</code> cho ${handle}, hoặc thêm bot vào nhóm hay kênh. Chat sẽ hiện ở đây để bạn duyệt. Bấm vào một chat để sửa.</p>
+${list.map((c) => chatCard(draft?.id === c.id ? draft : c, c, { accounts, bots, preview, notice: notice?.chat === c.id ? notice : null })).join('') || '<div class="card">Chưa có chat nào.</div>'}
 <h2>Thêm chat bằng ID</h2>${bots.length ? `<form class="card" method="post" action="/chats"><div class="fields"><label>ID chat<input name="new_id" required placeholder="-100xxxxxxxxxx" value="${esc(adding?.id)}"></label>
 <label>Tên hiển thị<input name="name" maxlength="100" placeholder="Trống là tên trên Telegram" value="${esc(adding?.name)}"></label>${botPicker(bots, adding?.bot_id)}<button class="main" name="action" value="add">Kiểm tra và thêm</button></div>
 <div class="mute">Bot phải có sẵn trong nhóm. Gõ <code>/id</code> trong nhóm để xem ID.</div></form>` : '<div class="card">Chưa có bot. Thêm bot ở trang <a href="/bots">Bot Telegram</a> trước.</div>'}`, '/chats');

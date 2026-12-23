@@ -214,6 +214,9 @@ test('chat: đổi tên, đổi ID, chọn tài khoản, mẫu riêng và gửi 
   const save = (o) => s.form('/chats', { id: K('-1001'), new_id: '-1001', action: 'save', approved: 'on', scope: 'all', mode: 'default', ...o }, c);
   // Chọn "một số tài khoản" mà không chọn gì thì không được thành "tất cả".
   assert.equal((await save({ scope: 'some' })).status, 400);
+  const loi = await (await save({ mode: 'custom', template: '<b>x' })).text();
+  assert.equal(loi.match(/<details class="card fold" open>/g).length, 1); // lỗi thì chat đó tự mở, chat khác vẫn thu gọn
+  assert.match(loi, /<code>-1001<\/code> · /);
   assert.equal((await save({ mode: 'custom', template: '<b>x' })).status, 400);
   assert.equal((await save({ new_id: '-55' })).status, 400);
   assert.equal(s.store.chat(K('-1001')).name, '');
