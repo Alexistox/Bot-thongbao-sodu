@@ -64,6 +64,13 @@ Số dư: {{accumulated}} đ`],
 - Nội dung CK / 转账内容: <code>{{transaction_content}}</code>`],
 ];
 
+/** Nhãn của tin thử, theo ngôn ngữ của mẫu: Trung, song ngữ hoặc Việt. */
+export function testLabel(template) {
+  if (!/\p{Script=Han}/u.test(template)) return 'Tin thử';
+  // Không tính riêng chữ "đ" vì mẫu tiếng Trung vẫn có thể ghi đơn vị tiền là đ.
+  return /[ăơư\u1ea0-\u1ef9]/i.test(template) ? 'Tin thử / 测试消息' : '测试消息';
+}
+
 const TOKEN = /<(\/?)(b|strong|i|em|u|s|code|pre)>|<a href="(https?:\/\/[^"<>\s]+)">|<(\/)(a)>/gi;
 const VAR = /\{\{\s*(\w+)\s*\}\}/g;
 

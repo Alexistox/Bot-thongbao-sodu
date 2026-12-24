@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { checkAuth, parsePayload, safeEqual } from './sepay.js';
 import { ACCOUNT_PATTERN, accountList, chatKey } from './db.js';
 import { txMessage, vnTime } from './format.js';
-import { renderTemplate, templateError } from './template.js';
+import { renderTemplate, templateError, testLabel } from './template.js';
 import * as views from './views.js';
 import { readFileSync } from 'node:fs';
 
@@ -52,7 +52,7 @@ export function createApp({ config, store, bots, sources, log = console }) {
   function messageFor(chat, t, test = false) {
     const options = { showBalance: !!chat.show_balance, accountName: store.accountName(t.account) };
     const custom = chat.template && renderTemplate(chat.template, t, options);
-    return custom ? (test ? '🧪 <b>Tin thử</b>\n' : '') + custom : txMessage(t, { ...options, test });
+    return custom ? (test ? `🧪 <b>${testLabel(chat.template)}</b>\n` : '') + custom : txMessage(t, { ...options, test });
   }
 
   async function onWebhook(req, res, path) {
@@ -197,20 +197,27 @@ export function createApp({ config, store, bots, sources, log = console }) {
     try {
       if (problem) throw new HttpError(400, problem);
       const target = draft.new_id || chat.chat_id;
-      if (action === 'test') {
-        const found = await findChat(draft.bot_id, target);
-        try { await bots.get(draft.bot_id).send(found.id, messageFor(draft, sampleTx(draft), true)); } catch (e) {
-          throw new HttpError(400, `Thấy "${found.title}" nhưng không gửi được tin. (Telegram: ${e.message})`);
-        }
-        return chatsPage(res, 200, { draft, notice: { chat: chat.id, text: `Kết nối được với "${found.title}" và đã gửi tin mẫu. Cài đặt chưa được lưu, bấm Lưu nếu bạn có thay đổi.` } });
-      }
       const moved = target !== chat.chat_id || draft.bot_id !== chat.bot_id;
-      const found = moved ? await findChat(draft.bot_id, target) : null;
+      const found = moved || action === 'test' ? await findChat(draft.bot_id, target) : null;
       const key = found ? chatKey(draft.bot_id, found.id) : chat.id;
-      if (key !== chat.id && store.chat(key)) throw new HttpError(400, `Chat "${found.title}" đã có trong danh sách với bot này.`);
-      if (!store.chat(chat.id)) throw new HttpError(404, 'Chat đã bị xóa trong lúc lưu.');
+      const checkKey = () => {
+        if (key !== chat.id && store.chat(key)) throw new HttpError(400, `Chat "${found.title}" đã có trong danh sách với bot này.`);
+        if (!store.chat(chat.id)) throw new HttpError(404, 'Chat đã bị xóa trong lúc lưu.');
+      };
+      checkKey();
+      if (action === 'test') {
+        try { await bots.get(draft.bot_id).send(found.id, messageFor(draft, sampleTx(draft), true)); } catch (e) {
+          throw new HttpError(400, `Thấy "${found.title}" nhưng không gửi được tin, nên cài đặt chưa được lưu. (Telegram: ${e.message})`);
+        }
+        checkKey(); // danh sách có thể đã đổi trong lúc chờ Telegram
+      }
       store.updateChat(chat.id, draft);
       if (key !== chat.id) store.moveChat(chat.id, draft.bot_id, found.id, found.title, found.kind);
+      if (action === 'test') {
+        const text = `Đã gửi tin mẫu tới "${found.title}" và đã lưu cài đặt.`;
+        return chatsPage(res, 200, { notice: draft.approved ? { chat: key, text }
+          : { chat: key, bad: true, text: `${text} Nhưng chat này CHƯA bật "Cho phép nhận thông báo", nên giao dịch thật sẽ không được gửi tới đây.` } });
+      }
     } catch (e) {
       if (!(e instanceof HttpError)) throw e;
       return chatsPage(res, e.status, { draft, notice: { chat: chat.id, bad: true, text: e.message } });

@@ -112,7 +112,7 @@ ${saved.approved ? '' : '<span class="out">Chưa nhận thông báo</span>'}${sa
 ${notice ? `<p class="note${notice.bad ? ' bad' : ''}" role="${notice.bad ? 'alert' : 'status'}">${esc(notice.text)}</p>` : ''}
 <div class="mute">${kindName(c.kind)}${c.name ? ` · trên Telegram: ${esc(c.title)}` : ''}</div>${saved.failed ? `<div>${saved.failed} tin gửi lỗi, xem trang <a href="/status">Kết nối</a></div>` : ''}
 <div class="fields"><label>Tên hiển thị<input name="name" value="${esc(c.name || c.title)}" maxlength="100"></label>
-<label>ID chat<input name="new_id" value="${esc(c.new_id ?? c.chat_id)}" required></label>${botPicker(bots, c.bot_id)}<button name="action" value="test">Kiểm tra và gửi tin mẫu</button></div>
+<label>ID chat<input name="new_id" value="${esc(c.new_id ?? c.chat_id)}" required></label>${botPicker(bots, c.bot_id)}<button name="action" value="test">Gửi tin mẫu và lưu</button></div>
 <div class="fields"><label class="check"><input type="checkbox" name="approved"${c.approved ? ' checked' : ''}>Cho phép nhận thông báo</label>
 <label class="check"><input type="checkbox" name="show_balance"${c.show_balance ? ' checked' : ''}>Hiện số dư</label></div>
 <fieldset><legend>Tài khoản được báo</legend>${accountPicker(c, accounts)}</fieldset>
