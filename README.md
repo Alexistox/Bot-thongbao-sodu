@@ -6,7 +6,7 @@ Website và bot Telegram báo biến động số dư ngân hàng, nhận dữ l
 - Mỗi chat có bộ lọc riêng: tài khoản, loại giao dịch, số tiền tối thiểu, từ khóa, ẩn số dư
 - Mẫu tin nhắn riêng cho từng chat, dùng biến `{{amount}}` kiểu SePay, có xem trước
 - Đặt tên tài khoản, đổi tên và ID chat, gửi tin mẫu để kiểm tra kết nối (gửi được thì lưu luôn)
-- Website xem, tìm, lọc giao dịch và tải CSV
+- Website xem, tìm, lọc, sửa giao dịch và tải CSV. Giao dịch đã sửa được đánh dấu, giữ số liệu gốc và khôi phục được
 - API và webhook gửi đi theo định dạng SePay, mỗi khóa chỉ thấy tài khoản được chọn
 - Lệnh bot: `/sodu`, `/homnay`, `/thang`, `/gd`, `/id`
 - Bỏ qua webhook trùng, tự gửi lại khi Telegram lỗi
@@ -98,6 +98,7 @@ Mẫu tin cho phép các thẻ `b i u s code pre a`. Dòng mà mọi biến đ�
 
 ## Cần biết
 
+- Sửa giao dịch trên web đổi số liệu trên website, CSV, lệnh bot và API. Tin Telegram, webhook đã gửi và sổ của bot kế toán không đổi theo
 - Số dư là số SePay gửi kèm giao dịch gần nhất, không phải truy vấn trực tiếp từ ngân hàng. Một số ngân hàng không cung cấp số dư.
 - SePay ngừng gửi lại sau khoảng 33 phút. Nếu máy chủ dừng lâu hơn, hãy gửi lại thủ công từ nhật ký webhook trên SePay.
 - Dữ liệu nằm trong `data/`. Sao lưu khi đang chạy: `sqlite3 data/sodu.db ".backup sao-luu.db"`.

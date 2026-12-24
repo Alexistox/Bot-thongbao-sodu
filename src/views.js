@@ -1,4 +1,4 @@
-import { accountList } from './db.js';
+import { accountList, EDITABLE } from './db.js';
 import { esc, money, signed, viDate, vnTime } from './format.js';
 import { MAX_TEMPLATE, PRESETS, VARIABLES } from './template.js';
 
@@ -45,12 +45,13 @@ form:not(:has([name=mode][value=custom]:checked)) .custom{display:none}form:not(
 .fold>summary::after{content:"▾";color:var(--mute)}.fold[open]>summary::after{content:"▴"}.fold>summary>span{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline;min-width:0;overflow-wrap:anywhere}
 .fold[open]>summary{border-bottom:1px solid var(--line);border-radius:8px 8px 0 0}.fold>form,.help{padding:14px 16px}
 [name=name]{width:240px}[name=url]{width:min(440px,100vw - 76px)}.help dl{display:block}.help dd{margin-bottom:10px}pre{overflow-x:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px 12px;font-size:.875rem}
+.edit{margin-top:6px}.edit summary{cursor:pointer;color:var(--accent);font-size:.875rem;width:fit-content}.edit textarea{min-height:76px;font:inherit}.edit .fields>label{flex:1 1 150px}.edit .wide{flex-basis:100%!important}.edit input,.edit select{width:100%;min-width:0}
 [hidden]{display:none}
 @media(max-width:760px){.editor{grid-template-columns:minmax(0,1fr)}}
 `;
 
 const page = (title, body, current) => `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css?v=5"><link rel="icon" href="data:,"></head><body>
+<title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css?v=6"><link rel="icon" href="data:,"></head><body>
 ${current ? `<header><b>Báo số dư</b>${[['/', 'Giao dịch'], ['/chats', 'Chat nhận tin'], ['/accounts', 'Tài khoản ngân hàng'], ['/bots', 'Bot Telegram'], ['/sepay', 'Tài khoản SePay'], ['/api', 'API và webhook'], ['/status', 'Kết nối']]
     .map(([h, t]) => `<a href="${h}"${h === current ? ' aria-current="page"' : ''}>${t}</a>`).join('')}<form method="post" action="/logout"><button class="plain">Đăng xuất</button></form></header>` : ''}
 <main>${body}</main>${['/chats', '/bots', '/sepay', '/api'].includes(current) ? '<script src="/app.js?v=5"></script>' : ''}</body></html>`;
@@ -63,16 +64,38 @@ export const login = (error) => page('Đăng nhập', `<div class="card login"><
 
 export const error = (message) => page('Lỗi', `<div class="card"><h1>Không thực hiện được</h1><p>${esc(message)}</p><a href="/">Về trang giao dịch</a></div>`);
 
-export function transactions({ filter, summary, page: n, pages, accounts, rows }) {
+const fieldName = { type: 'Loại', amount: 'Số tiền', balance: 'Số dư', date: 'Thời gian', content: 'Nội dung', code: 'Mã thanh toán', reference: 'Mã tham chiếu' };
+const fieldText = (k, v) => (k === 'type' ? (v === 'in' ? 'Tiền vào' : 'Tiền ra') : k === 'amount' ? money(v) : k === 'balance' ? (v ? money(v) : 'không có') : k === 'date' ? viDate(v) : v || 'trống');
+
+function editBox(t, draft, back) {
+  const original = t.original && JSON.parse(t.original), x = draft || t;
+  const amount = (v) => esc(typeof v === 'number' ? money(v).slice(0, -2) : v);
+  return `${original ? `<div class="mute"><b>Đã sửa</b> ${time(t.edited_at)}. Gốc: ${esc(EDITABLE.filter((k) => original[k] !== t[k]).map((k) => `${fieldName[k]} ${fieldText(k, original[k])}`).join('; '))}</div>` : ''}
+<details class="edit"${draft ? ' open' : ''}><summary>Sửa</summary>${draft ? `<p class="note bad" role="alert">${esc(draft.problem)}</p>` : ''}
+<form method="post" action="/transactions"><input type="hidden" name="seq" value="${t.seq}"><input type="hidden" name="back" value="${esc(back)}"><div class="fields">
+<label>Loại<select name="type">${option('in', 'Tiền vào', x.type)}${option('out', 'Tiền ra', x.type)}</select></label>
+<label>Số tiền<input name="amount" inputmode="numeric" required value="${amount(x.amount)}"></label>
+<label>Số dư sau GD<input name="balance" value="${x.balance ? amount(x.balance) : ''}" placeholder="Không có"></label>
+<label>Thời gian<input type="datetime-local" step="1" name="date" required value="${esc(x.date.replace(' ', 'T'))}"></label>
+<label>Mã thanh toán<input name="code" value="${esc(x.code)}"></label><label>Mã tham chiếu<input name="reference" value="${esc(x.reference)}"></label>
+<label class="wide">Nội dung<textarea name="content">\n${esc(x.content)}</textarea></label>
+<button class="main" name="action" value="save">Lưu</button>${original ? '<button name="action" value="restore" formnovalidate>Khôi phục số gốc</button>' : ''}</div></form></details>`;
+}
+
+export function transactions({ filter, summary, page: n, pages, accounts, rows, done, draft }) {
+  const back = String(new URLSearchParams({ ...Object.fromEntries(Object.entries(filter).filter(([, v]) => v)), ...(n > 1 ? { page: n } : {}) }));
+  const notice = { save: 'Đã lưu giao dịch. Tin Telegram và webhook đã gửi trước đó không thay đổi.', restore: 'Đã khôi phục số liệu gốc từ SePay.' }[done];
+  // Giao dịch đang sửa dở có thể không còn trong trang này nếu dữ liệu vừa thay đổi.
+  const lost = draft && !rows.some((t) => t.seq === draft.seq);
   const link = (extra) => esc('?' + new URLSearchParams({ ...Object.fromEntries(Object.entries(filter).filter(([, v]) => v)), ...extra }));
   const cards = accounts.map((a) => `<div class="card"><div class="mute">${esc(a.gateway)} · ${esc(a.account)}</div>${a.name ? `<div>${esc(a.name)}</div>` : ''}
     ${a.known ? `<div class="big">${money(a.known.balance)}</div><div class="mute">Lúc ${esc(viDate(a.known.date))}</div>` : a.linked ? `<div class="big">${money(a.linked.balance)}</div><div class="mute">Theo SePay lúc ${time(a.linked.synced_at)}</div>` : '<div>Chưa có số dư</div><div class="mute">Ngân hàng không gửi số dư kèm giao dịch</div>'}</div>`).join('');
   const names = new Map(accounts.map((a) => [a.account, a.name]));
-  const body = rows.map((t) => `<tr><td class="nowrap">${esc(viDate(t.date))}</td><td class="nowrap">${esc(t.gateway)}<div class="mute">${esc(t.account)}${names.get(t.account) ? `<br>${esc(names.get(t.account))}` : ''}${t.sub_account ? `<br>TK ảo ${esc(t.sub_account)}` : ''}</div></td>
+  const body = rows.map((t) => `<tr id="t${t.seq}"><td class="nowrap">${esc(viDate(t.date))}</td><td class="nowrap">${esc(t.gateway)}<div class="mute">${esc(t.account)}${names.get(t.account) ? `<br>${esc(names.get(t.account))}` : ''}${t.sub_account ? `<br>TK ảo ${esc(t.sub_account)}` : ''}</div></td>
     <td class="num ${t.type}"><b>${signed(t)}</b></td><td class="num">${t.balance ? money(t.balance) : '<span class="mute">Không có</span>'}</td>
-    <td class="content">${esc(t.content || t.description)}<div class="mute">${esc([t.code, t.reference].filter(Boolean).join(' · '))}</div></td></tr>`).join('');
+    <td class="content">${esc(t.content || t.description)}<div class="mute">${esc([t.code, t.reference].filter(Boolean).join(' · '))}</div>${editBox(t, draft?.seq === t.seq ? draft : null, back)}</td></tr>`).join('');
   const filtered = Object.values(filter).some(Boolean);
-  return page('Giao dịch', `<h1>Giao dịch</h1>${cards ? `<div class="accounts">${cards}</div>` : ''}
+  return page('Giao dịch', `<h1>Giao dịch</h1>${notice ? `<p class="note" role="status">${notice}</p>` : ''}${lost ? `<p class="note bad" role="alert">${esc(draft.problem)}</p>` : ''}${cards ? `<div class="accounts">${cards}</div>` : ''}
 <form class="filters" method="get"><label>Tìm nội dung, mã<input type="search" name="q" value="${esc(filter.q)}"></label>
 <label>Tài khoản<select name="account">${option('', 'Tất cả', filter.account)}${accounts.map((a) => option(a.account, `${a.gateway} ${a.account} ${a.name}`.trim(), filter.account)).join('')}</select></label>
 <label>Loại<select name="type">${option('', 'Tất cả', filter.type)}${option('in', 'Tiền vào', filter.type)}${option('out', 'Tiền ra', filter.type)}</select></label>

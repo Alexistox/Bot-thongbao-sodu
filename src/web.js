@@ -121,6 +121,49 @@ export function createApp({ config, store, bots, sources, webhooks, log = consol
     res.end('\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n'));
   }
 
+  function transactionsPage(res, status, params, extra = {}) {
+    const filter = readFilter(params);
+    const summary = store.summary(filter);
+    const pages = Math.max(1, Math.ceil(summary.count / PAGE_SIZE));
+    const page = Math.min(pages, Math.max(1, Number.parseInt(params.get('page'), 10) || 1));
+    html(res, status, views.transactions({
+      filter, summary, page, pages, accounts: store.accounts(), rows: store.transactions(filter, PAGE_SIZE, (page - 1) * PAGE_SIZE), ...extra,
+    }));
+  }
+
+  /** Số nguyên, có thể kèm dấu ngăn hàng nghìn. "1.000,50" bị từ chối thay vì hiểu thành 100050. */
+  const readMoney = (s) => {
+    const v = s.trim().replace(/\s*đ$/, '');
+    return /^-?(\d{1,15}|\d{1,3}([., ]\d{3}){1,4})$/.test(v) ? Number(v.replace(/[., ]/g, '')) : NaN;
+  };
+
+  async function onTransactionForm(req, res) {
+    const f = await readForm(req), seq = Number(f.get('seq')), action = f.get('action');
+    const t = Number.isSafeInteger(seq) && seq > 0 && store.transactionBySeq(seq);
+    if (!t) throw new HttpError(404, 'Không tìm thấy giao dịch');
+    const back = new URLSearchParams(f.get('back') || '');
+    back.delete('done');
+    if (action === 'restore') {
+      if (t.original) store.editTransaction(seq, JSON.parse(t.original));
+    } else if (action === 'save') {
+      const get = (k, max) => (f.get(k) ?? '').replace(/\r\n?/g, '\n').trim().slice(0, max);
+      const draft = { seq, type: f.get('type'), amount: get('amount', 40), balance: get('balance', 40), date: get('date', 19).replace('T', ' '), content: get('content', 2000), code: get('code', 200), reference: get('reference', 200) };
+      const date = draft.date.length === 16 ? draft.date + ':00' : draft.date;
+      const amount = readMoney(draft.amount), balance = draft.balance ? readMoney(draft.balance) : 0;
+      const time = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(date) ? new Date(date.replace(' ', 'T') + 'Z') : NaN;
+      const problem = !['in', 'out'].includes(draft.type) ? 'Hãy chọn tiền vào hoặc tiền ra.'
+        : !(amount >= 0) ? 'Số tiền không hợp lệ. Ví dụ: 1.500.000'
+          : Number.isNaN(balance) ? 'Số dư không hợp lệ. Ví dụ: 1.500.000, hoặc để trống.'
+            : Number.isNaN(+time) || time.toISOString().slice(0, 19).replace('T', ' ') !== date ? 'Thời gian không hợp lệ.' : null;
+      if (problem) return transactionsPage(res, 400, back, { draft: { ...draft, problem } });
+      // Khoảng trắng đầu cuối trong dữ liệu gốc không tính là thay đổi.
+      const text = (k) => (draft[k] === t[k].replace(/\r\n?/g, '\n').trim() ? t[k] : draft[k]);
+      store.editTransaction(seq, { type: draft.type, amount, balance, date, content: text('content'), code: text('code'), reference: text('reference') });
+    } else throw new HttpError(400, 'Thao tác không hợp lệ');
+    back.set('done', action);
+    redirect(res, `/?${back}#t${seq}`);
+  }
+
   const readForm = async (req) => new URLSearchParams((await readBody(req, 65536)).toString());
 
   /** Giao dịch giả để xem trước và gửi thử, dùng tài khoản thật đầu tiên mà chat được nhận. */
@@ -378,15 +421,8 @@ export function createApp({ config, store, bots, sources, webhooks, log = consol
       case 'POST /logout':
         store.dropSession(session);
         return redirect(res, '/login', { 'set-cookie': cookie('', 0) });
-      case 'GET /': {
-        const filter = readFilter(url.searchParams);
-        const summary = store.summary(filter);
-        const pages = Math.max(1, Math.ceil(summary.count / PAGE_SIZE));
-        const page = Math.min(pages, Math.max(1, Number.parseInt(url.searchParams.get('page'), 10) || 1));
-        return html(res, 200, views.transactions({
-          filter, summary, page, pages, accounts: store.accounts(), rows: store.transactions(filter, PAGE_SIZE, (page - 1) * PAGE_SIZE),
-        }));
-      }
+      case 'GET /': return transactionsPage(res, 200, url.searchParams, { done: url.searchParams.get('done') });
+      case 'POST /transactions': return onTransactionForm(req, res);
       case 'GET /export.csv': return csv(res, readFilter(url.searchParams));
       case 'GET /chats': return chatsPage(res, 200, { done: url.searchParams.get('done') });
       case 'POST /chats': return onChatForm(req, res);

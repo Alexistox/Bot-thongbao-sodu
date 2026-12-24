@@ -10,6 +10,7 @@ const TRANSACTIONS = `CREATE TABLE IF NOT EXISTS transactions (
   amount INTEGER NOT NULL, balance INTEGER NOT NULL, reference TEXT NOT NULL,
   raw TEXT NOT NULL, received_at INTEGER NOT NULL,
   seq INTEGER NOT NULL DEFAULT 0,
+  original TEXT NOT NULL DEFAULT '', edited_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (source_id, id)
 );
 CREATE INDEX IF NOT EXISTS tx_date ON transactions(date DESC, id DESC);
@@ -82,6 +83,8 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
 // Cột thêm sau phiên bản đầu, bổ sung vào cơ sở dữ liệu đã có.
 const ADDED_COLUMNS = [
   ['transactions', 'seq', 'INTEGER NOT NULL DEFAULT 0'], // số thứ tự nhận, làm id trong API và webhook vì mã SePay có thể trùng giữa hai tài khoản SePay
+  ['transactions', 'original', "TEXT NOT NULL DEFAULT ''"], // JSON số liệu SePay gửi, chỉ có khi giao dịch đã bị sửa trên web
+  ['transactions', 'edited_at', 'INTEGER NOT NULL DEFAULT 0'],
   ['chats', 'name', "TEXT NOT NULL DEFAULT ''"], // tên tự đặt, trống thì dùng tên trên Telegram
   ['chats', 'template', "TEXT NOT NULL DEFAULT ''"], // trống là mẫu mặc định
   ['chats', 'bot_id', 'INTEGER NOT NULL DEFAULT 1'],
@@ -97,6 +100,7 @@ const ADDED_COLUMNS = [
 export const chatKey = (botId, chatId) => `${botId}:${chatId}`;
 export const ACCOUNT_PATTERN = /^[\w.-]{1,40}$/;
 
+export const EDITABLE = ['type', 'amount', 'balance', 'date', 'content', 'code', 'reference'];
 const MAX_PENDING_CHATS = 100;
 
 export const accountList = (s) => s.split(/[\s,;]+/).filter(Boolean);
@@ -357,6 +361,20 @@ export function openStore(path, seed = {}) {
     sharedCount(access, filter) {
       const [w, a] = sharedWhere(access, filter);
       return q(`SELECT COUNT(*) AS n FROM transactions WHERE ${w}`).get(...a).n;
+    },
+    /** Sửa số liệu của một giao dịch. Bản gốc giữ từ lần sửa đầu; sửa về đúng bản gốc thì thôi đánh dấu. */
+    editTransaction(seq, values) {
+      return tx(() => {
+        const t = store.transactionBySeq(seq);
+        if (!t) return false;
+        const next = Object.fromEntries(EDITABLE.map((k) => [k, values[k] ?? t[k]]));
+        if (EDITABLE.every((k) => next[k] === t[k])) return true;
+        const original = t.original ? JSON.parse(t.original) : Object.fromEntries(EDITABLE.map((k) => [k, t[k]]));
+        const same = EDITABLE.every((k) => next[k] === original[k]);
+        q(`UPDATE transactions SET ${EDITABLE.map((k) => k + '=?').join(', ')}, original=?, edited_at=? WHERE seq=?`)
+          .run(...EDITABLE.map((k) => next[k]), same ? '' : JSON.stringify(original), same ? 0 : Date.now(), seq);
+        return true;
+      });
     },
     transactionBySeq: (seq) => q('SELECT * FROM transactions WHERE seq=?').get(seq),
     webhooks: () => q('SELECT * FROM webhooks ORDER BY id').all(),

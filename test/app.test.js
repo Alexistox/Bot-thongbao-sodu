@@ -617,3 +617,37 @@ test('một webhook đứng không chặn webhook khác, hết lượt thì dừ
   assert.equal(s.store.stoppedDeliveries(), 0);
   assert.equal(got.filter((u) => u === '/hong').length, 3);
 });
+
+test('sửa giao dịch trên web: giữ bản gốc, khôi phục, từ chối số liệu sai', async (t) => {
+  const s = await setup(t);
+  await s.hook(payload());
+  assert.equal((await fetch(s.base + '/transactions', { method: 'POST', redirect: 'manual', headers: { origin: 'https://x.test' }, body: new URLSearchParams({ seq: 1, action: 'save' }) })).headers.get('location'), '/login');
+  const login = await fetch(s.base + '/login', { method: 'POST', redirect: 'manual', headers: { origin: 'https://x.test' }, body: new URLSearchParams({ password: 'mat-khau-rat-dai' }) });
+  const headers = { cookie: login.headers.get('set-cookie').split(';')[0], origin: 'https://x.test' };
+  const good = { seq: 1, action: 'save', back: 'type=in&page=1', type: 'in', amount: '5.000.000', balance: '105.000.000', date: '2024-07-02T11:08:33', content: payload().content, code: '', reference: 'FT1' };
+  const post = (o) => fetch(s.base + '/transactions', { method: 'POST', redirect: 'manual', headers, body: new URLSearchParams({ ...good, ...o }) });
+  const row = () => s.store.transactionBySeq(1);
+  const before = row();
+
+  assert.equal((await post({})).status, 303);
+  assert.deepEqual(row(), before, 'lưu mà không đổi gì thì không đánh dấu');
+  for (const bad of [{ amount: '1.000,50' }, { amount: '-5' }, { amount: '' }, { balance: 'abc' }, { date: '2024-02-31T10:00' }, { type: 'x' }]) assert.equal((await post(bad)).status, 400, JSON.stringify(bad));
+  assert.deepEqual(row(), before);
+  assert.equal((await post({ seq: 99 })).status, 404);
+
+  const r = await post({ type: 'out', amount: '1.250.000', balance: '', date: '2024-07-03T09:00', content: '<script>x' });
+  assert.equal(r.headers.get('location'), '/?type=in&page=1&done=save#t1');
+  await post({ type: 'out', amount: '7', balance: '50', content: '<script>x' });
+  assert.deepEqual([row().type, row().amount, row().balance, row().raw === before.raw], ['out', 7, 50, true]);
+  assert.equal(JSON.parse(row().original).amount, 5000000, 'sửa nhiều lần vẫn giữ bản gốc đầu tiên');
+  assert.equal(s.store.summary({}).total_out, 7);
+  const page = await (await fetch(s.base + '/', { headers })).text();
+  assert.match(page, /Đã sửa/);
+  assert.match(page, /Số tiền 5\.000\.000 đ/);
+  assert.ok(!page.includes('<script>x'));
+  await s.hook(payload());
+  assert.equal(row().amount, 7, 'SePay gửi lại không ghi đè bản đã sửa');
+
+  await post({ action: 'restore' });
+  assert.deepEqual(row(), before);
+});
