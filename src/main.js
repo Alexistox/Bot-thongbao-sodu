@@ -4,6 +4,7 @@ import { openStore } from './db.js';
 import { createBots } from './bots.js';
 import { createLedger } from './ledger.js';
 import { createSources } from './sources.js';
+import { createWebhooks } from './webhooks.js';
 import { createApp } from './web.js';
 
 process.umask(0o077);
@@ -15,7 +16,8 @@ const store = openStore(config.dbPath, config);
 const ledger = createLedger({ store, urls: config.ledgerUrls, secret: config.ledgerSecret });
 const bots = createBots({ store, publicUrl: config.publicUrl, ledger });
 const sources = createSources({ store });
-const server = createApp({ config, store, bots, sources });
+const webhooks = createWebhooks({ store });
+const server = createApp({ config, store, bots, sources, webhooks });
 store.cleanup();
 setInterval(() => store.cleanup(), 3600e3).unref();
 
@@ -24,13 +26,14 @@ server.listen(config.port, config.host, () => {
   bots.start();
   ledger.start();
   sources.start();
+  webhooks.start();
 });
 server.on('error', (e) => { console.error('Không mở được cổng:', e.message); process.exit(1); });
 
 for (const s of ['SIGINT', 'SIGTERM']) process.once(s, async () => {
   server.close();
   server.closeIdleConnections();
-  await Promise.all([bots.stop(), sources.stop()]);
+  await Promise.all([bots.stop(), sources.stop(), webhooks.stop()]);
   await ledger.stop();
   store.close();
   process.exit(0);

@@ -43,16 +43,17 @@ textarea{font:.9rem/1.5 ui-monospace,monospace;color:var(--text);background:var(
 form:not(:has([name=mode][value=custom]:checked)) .custom{display:none}form:not(:has([name=mode][value=custom]:checked)) .editor{grid-template-columns:minmax(0,1fr)}
 .fold{padding:0}.fold>summary{list-style:none;cursor:pointer;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-radius:8px}.fold>summary::-webkit-details-marker{display:none}
 .fold>summary::after{content:"▾";color:var(--mute)}.fold[open]>summary::after{content:"▴"}.fold>summary>span{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline;min-width:0;overflow-wrap:anywhere}
-.fold[open]>summary{border-bottom:1px solid var(--line);border-radius:8px 8px 0 0}.fold>form{padding:14px 16px}
-[name=name]{width:240px}[hidden]{display:none}
+.fold[open]>summary{border-bottom:1px solid var(--line);border-radius:8px 8px 0 0}.fold>form,.help{padding:14px 16px}
+[name=name]{width:240px}[name=url]{width:min(440px,100vw - 76px)}.help dl{display:block}.help dd{margin-bottom:10px}pre{overflow-x:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px 12px;font-size:.875rem}
+[hidden]{display:none}
 @media(max-width:760px){.editor{grid-template-columns:minmax(0,1fr)}}
 `;
 
 const page = (title, body, current) => `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css?v=4"><link rel="icon" href="data:,"></head><body>
-${current ? `<header><b>Báo số dư</b>${[['/', 'Giao dịch'], ['/chats', 'Chat nhận tin'], ['/accounts', 'Tài khoản ngân hàng'], ['/bots', 'Bot Telegram'], ['/sepay', 'Tài khoản SePay'], ['/status', 'Kết nối']]
+<title>${esc(title)} · Báo số dư</title><link rel="stylesheet" href="/style.css?v=5"><link rel="icon" href="data:,"></head><body>
+${current ? `<header><b>Báo số dư</b>${[['/', 'Giao dịch'], ['/chats', 'Chat nhận tin'], ['/accounts', 'Tài khoản ngân hàng'], ['/bots', 'Bot Telegram'], ['/sepay', 'Tài khoản SePay'], ['/api', 'API và webhook'], ['/status', 'Kết nối']]
     .map(([h, t]) => `<a href="${h}"${h === current ? ' aria-current="page"' : ''}>${t}</a>`).join('')}<form method="post" action="/logout"><button class="plain">Đăng xuất</button></form></header>` : ''}
-<main>${body}</main>${current === '/chats' || current === '/bots' || current === '/sepay' ? '<script src="/app.js?v=4"></script>' : ''}</body></html>`;
+<main>${body}</main>${['/chats', '/bots', '/sepay', '/api'].includes(current) ? '<script src="/app.js?v=5"></script>' : ''}</body></html>`;
 
 const option = (v, text, cur) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(text)}</option>`;
 const time = (ms) => esc(viDate(vnTime(ms)));
@@ -212,4 +213,74 @@ export function status({ sources: list, bots: botList, problems }) {
 <h2>Bot Telegram</h2><div class="card">${botList.map((b) => `<div>${esc(botName(b))}: ${botStatus(b)}</div>`).join('') || 'Chưa có bot'}</div>
 <h2>Tin chưa gửi được</h2>${problems.length ? `<div class="card scroll"><table><thead><tr><th>Thời gian</th><th>Chat</th><th>Trạng thái</th><th>Lỗi</th></tr></thead><tbody>${problems.map((p) => `<tr><td class="nowrap">${time(p.created_at)}</td><td>${esc(p.title)}</td><td class="nowrap">${p.status === 'failed' ? 'Đã dừng' : `Sẽ thử lại (${p.attempts})`}</td><td>${esc(p.error)}</td></tr>`).join('')}</tbody></table></div>
 <form method="post" action="/retry"><button>Gửi lại các tin đã dừng</button></form>` : '<div class="card">Không có.</div>'}`, '/status');
+}
+
+const outAuth = { hmac: 'HMAC-SHA256', apikey: 'API Key', none: 'Không xác thực' };
+const directionName = { both: 'Cả vào và ra', in: 'Chỉ tiền vào', out: 'Chỉ tiền ra' };
+const noteOf = (n) => (n ? `<p class="note${n.bad ? ' bad' : ''}" role="${n.bad ? 'alert' : 'status'}">${esc(n.text)}</p>` : '');
+
+/** Phần quyền dùng chung cho khóa API và webhook. */
+const accessFields = (x, accounts) => `<fieldset><legend>Tài khoản được xem</legend>${accountPicker(x, accounts)}</fieldset>
+<fieldset><legend>Quyền</legend><div class="fields"><label>Loại giao dịch<select name="direction">${Object.entries(directionName).map(([v, n]) => option(v, n, x.direction)).join('')}</select></label>
+<label class="check"><input type="checkbox" name="show_balance"${x.show_balance ? ' checked' : ''}>Cho xem số dư</label></div></fieldset>`;
+
+const accessSummary = (x, accounts) => {
+  const names = accountList(x.accounts).map((n) => accounts.find((a) => a.number === n)?.name || n);
+  return [names.length ? names.join(', ') : 'Tất cả tài khoản', directionName[x.direction], x.show_balance ? '' : 'Ẩn số dư'].filter(Boolean).join(' · ');
+};
+
+const foldCard = (title, mute, warn, notice, body) => `<details class="card fold"${notice ? ' open' : ''}><summary><span><b>${esc(title)}</b><span class="mute">${mute}</span>${warn ? `<span class="out">${warn}</span>` : ''}</span></summary>${body}</details>`;
+
+export function api({ tokens, webhooks, accounts, deliveries, stopped, publicUrl, done, notice, draft, created }) {
+  const messages = { save: 'Đã lưu.', delete: 'Đã xóa.', hook: 'Đã thêm webhook. Bấm vào webhook để gửi thử.', retry: 'Đang gửi lại.' };
+  const blank = { some: true, accounts: '', direction: 'both', show_balance: 1, auth: 'hmac', name: '', url: '' };
+  const pick = (key, saved) => (draft?.key === key ? { ...saved, ...draft } : saved);
+  const noticeFor = (key) => (notice?.key === key ? notice : null);
+  const nameField = (x, hint) => `<label>Tên gợi nhớ<input name="name" required maxlength="60" value="${esc(x.name)}" placeholder="${hint}"></label>`;
+  const buttons = (question, extra = '') => `<div class="fields"><button class="main" name="action" value="save">Lưu</button>${extra}<button class="plain" name="action" value="delete" formnovalidate data-confirm="${question}">Xóa</button></div>`;
+  const hookFields = (x, isNew) => `<div class="fields">${nameField(x, 'Ví dụ: Website bán hàng')}<label>Địa chỉ nhận<input name="url" type="url" required maxlength="500" value="${esc(x.url)}" placeholder="https://ten-mien.com/webhook"></label></div>
+<div class="fields"><label>Kiểu xác thực<select name="auth">${Object.entries(outAuth).map(([v, n]) => option(v, n, x.auth)).join('')}</select></label>
+<label>Khóa<input type="password" name="secret" maxlength="200" autocomplete="off" placeholder="${isNew ? 'Trống là tự tạo' : 'Trống là giữ nguyên'}"></label>${isNew ? '' : `<label class="check"><input type="checkbox" name="active"${x.active ? ' checked' : ''}>Đang bật</label>`}</div>
+${accessFields(x, accounts)}`;
+  const tokenCard = (saved) => {
+    const key = `token-${saved.id}`, n = noticeFor(key), x = pick(key, saved);
+    return foldCard(saved.name, `<code>${esc(saved.hint)}</code> · ${esc(accessSummary(saved, accounts))}`, '', n, `<form method="post" action="/api/tokens"><input type="hidden" name="id" value="${saved.id}">${noteOf(n)}
+<div class="mute">Tạo lúc ${time(saved.created_at)} · ${saved.last_used_at ? `Dùng gần nhất ${time(saved.last_used_at)}` : 'Chưa dùng lần nào'}</div>
+<div class="fields">${nameField(x, '')}</div>${accessFields(x, accounts)}${buttons('Xóa API Token này? Chương trình đang dùng nó sẽ mất quyền ngay.')}</form>`);
+  };
+  const hookCard = (saved) => {
+    const key = `hook-${saved.id}`, n = noticeFor(key), x = pick(key, saved);
+    const plain = /^http:/.test(saved.url) && !/^http:\/\/(localhost|127\.)/.test(saved.url);
+    return foldCard(saved.name, `${esc(saved.url)} · ${esc(accessSummary(saved, accounts))}`, saved.active ? '' : 'Đang tắt', n, `<form method="post" action="/api/webhooks" autocomplete="off"><input type="hidden" name="id" value="${saved.id}">${noteOf(n)}
+${plain ? '<div class="out">Địa chỉ http:// không mã hóa, người khác trên đường truyền có thể đọc được giao dịch. Nên dùng https://.</div>' : ''}
+${hookFields(x, false)}${buttons('Xóa webhook này? Các giao dịch đang chờ gửi tới đây cũng bị bỏ.', '<button name="action" value="test">Lưu và gửi thử</button>')}</form>`);
+  };
+  const state = (d) => ({ done: '<span class="in">Đã nhận</span>', failed: '<span class="out">Đã dừng</span>', skipped: 'Bỏ qua', pending: d.attempts ? `Sẽ gửi lại lúc ${time(d.next_at)}` : 'Đang gửi' })[d.status];
+  const newToken = pick('token-new', blank), newHook = pick('hook-new', blank);
+  return page('API và webhook', `<h1>API và webhook</h1>${Object.hasOwn(messages, done || '') ? noteOf({ text: messages[done] }) : ''}
+${created ? `<div class="note" role="status"><b>${esc(created.label)}</b><div class="fields"><code id="created">${esc(created.value)}</code><button type="button" data-copy="created">Chép</button></div>Chép và cất ngay. Khóa này chỉ hiện một lần.</div>` : ''}
+<p>Cho phần mềm khác lấy giao dịch từ website này, theo đúng định dạng của SePay. Mỗi API Token và mỗi webhook chỉ thấy những tài khoản bạn chọn.</p>
+<h2>API Token</h2>${tokens.map(tokenCard).join('') || '<div class="card">Chưa có API Token nào.</div>'}
+<details class="card fold"${noticeFor('token-new') ? ' open' : ''}><summary><b>Tạo API Token</b></summary><form method="post" action="/api/tokens">${noteOf(noticeFor('token-new'))}
+<div class="fields">${nameField(newToken, 'Ví dụ: Phần mềm kế toán')}</div>${accessFields(newToken, accounts)}<div class="fields"><button class="main" name="action" value="add">Tạo</button></div></form></details>
+<h2>Webhook gửi đi</h2>${webhooks.map(hookCard).join('') || '<div class="card">Chưa có webhook nào.</div>'}
+<details class="card fold"${noticeFor('hook-new') ? ' open' : ''}><summary><b>Thêm webhook</b></summary><form method="post" action="/api/webhooks" autocomplete="off">${noteOf(noticeFor('hook-new'))}
+${hookFields(newHook, true)}<div class="fields"><button class="main" name="action" value="add">Thêm</button></div></form></details>
+<h2>Nhật ký gửi webhook</h2>${deliveries.length ? `<div class="card scroll"><table><thead><tr><th>Thời gian</th><th>Webhook</th><th>Tài khoản</th><th class="num">Số tiền</th><th>Trạng thái</th></tr></thead><tbody>${deliveries.map((d) => `<tr><td class="nowrap">${time(d.created_at)}</td><td>${esc(d.hook)}</td><td>${esc(d.account)}</td><td class="num ${d.type}">${signed(d)}</td><td>${state(d)}${d.error ? `<div class="mute">${esc(d.error)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="card">Chưa gửi giao dịch nào.</div>'}
+${stopped ? `<form method="post" action="/api/retry"><button>Gửi lại ${stopped} giao dịch đã dừng</button></form>` : ''}
+<h2>Cách dùng</h2><details class="card fold"><summary><b>Gọi API</b></summary><div class="help"><p>Giống API của SePay, chỉ đổi <code>https://my.sepay.vn</code> thành <code>${esc(publicUrl)}</code>:</p>
+<pre>curl "${esc(publicUrl)}/userapi/transactions/list?limit=20" \\
+  -H "Authorization: Bearer API_TOKEN"</pre>
+<dl>
+<dt><code>/userapi/transactions/list</code></dt><dd>Danh sách giao dịch, mới nhất trước. Lọc bằng <code>account_number</code>, <code>transaction_date_min</code>, <code>transaction_date_max</code>, <code>since_id</code>, <code>reference_number</code>, <code>amount_in</code>, <code>amount_out</code>, <code>limit</code> (tối đa 5000)</dd>
+<dt><code>/userapi/transactions/details/{id}</code></dt><dd>Một giao dịch</dd><dt><code>/userapi/transactions/count</code></dt><dd>Đếm giao dịch, dùng cùng bộ lọc</dd>
+<dt><code>/userapi/bankaccounts/list</code></dt><dd>Tài khoản được cấp quyền. Lọc bằng <code>short_name</code>, <code>last_transaction_date_min</code>, <code>last_transaction_date_max</code>, <code>limit</code></dd>
+<dt><code>/userapi/bankaccounts/details/{số tài khoản}</code></dt><dd>Một tài khoản</dd><dt><code>/userapi/bankaccounts/count</code></dt><dd>Đếm tài khoản</dd></dl>
+<p>Mỗi token gọi tối đa 5 lần mỗi giây. <code>id</code> giao dịch là số thứ tự trên website này, khác mã của SePay. Số dư là 0 khi ngân hàng không gửi số dư hoặc token không được xem số dư.</p></div></details>
+<details class="card fold"><summary><b>Nhận webhook</b></summary><div class="help"><p>Mỗi giao dịch mới được gửi bằng <code>POST</code>, nội dung JSON:</p>
+<pre>{"id": 278, "gateway": "ACB", "transactionDate": "2026-12-24 13:36:23", "accountNumber": "0123456789",
+ "subAccount": "", "code": null, "content": "NGUYEN VAN A chuyen tien", "transferType": "in",
+ "description": "", "transferAmount": 3000, "accumulated": 0, "referenceCode": "FT123"}</pre>
+<ul><li>HMAC-SHA256: <code>X-SePay-Signature</code> là <code>sha256=</code> cộng HMAC của <code>{X-SePay-Timestamp}.{nội dung}</code>, giống SePay.</li><li>API Key: header <code>Authorization: Apikey KHÓA</code>.</li>
+<li>Bên nhận trả mã 2xx là xong. Lỗi thì website gửi lại 12 lần trong khoảng 16 giờ. Một giao dịch có thể tới hai lần, hãy bỏ qua <code>id</code> đã xử lý.</li><li>Gửi thử dùng <code>id</code> 0. Không ghi sổ giao dịch này.</li></ul></div></details>`, '/api');
 }

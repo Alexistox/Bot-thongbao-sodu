@@ -18,7 +18,7 @@ export function createAccountSync({ token, store, sourceId, url = URL_LIST, log 
     if (!res.ok || !Array.isArray(data?.bankaccounts)) throw new Error(`SePay trả lời không như mong đợi (HTTP ${res.status})`);
     return data.bankaccounts.filter((a) => a?.account_number).map((a) => ({
       number: String(a.account_number), holder: String(a.account_holder_name || ''), label: String(a.label || ''),
-      bank: String(a.bank_short_name || ''), bank_full: String(a.bank_full_name || ''),
+      bank: String(a.bank_short_name || ''), bank_full: String(a.bank_full_name || ''), bank_bin: String(a.bank_bin || ''), bank_code: String(a.bank_code || ''),
       balance: Math.round(Number(a.accumulated)) || 0, last_transaction: String(a.last_transaction || ''), active: String(a.active) === '1' ? 1 : 0,
     }));
   }

@@ -4,6 +4,8 @@ import { checkAuth, parsePayload, safeEqual } from './sepay.js';
 import { ACCOUNT_PATTERN, accountList, chatKey } from './db.js';
 import { txMessage, vnTime } from './format.js';
 import { renderTemplate, templateError, testLabel } from './template.js';
+import { createApi, newApiToken } from './api.js';
+import { newWebhookSecret, webhookUrlProblem } from './webhooks.js';
 import * as views from './views.js';
 import { readFileSync } from 'node:fs';
 
@@ -29,7 +31,8 @@ async function readBody(req, limit) {
   return Buffer.concat(parts);
 }
 
-export function createApp({ config, store, bots, sources, log = console }) {
+export function createApp({ config, store, bots, sources, webhooks, log = console }) {
+  const api = createApi({ store, log });
   const secure = config.publicUrl.startsWith('https://');
   const attempts = new Map(); // ip -> { n, reset }
 
@@ -79,6 +82,7 @@ export function createApp({ config, store, bots, sources, log = console }) {
     webhook.lastOk = { at: Date.now(), id: tx.id };
     json(res, 200, { success: true });
     bots.drain();
+    webhooks.drain();
   }
 
   async function onLogin(req, res) {
@@ -283,8 +287,66 @@ export function createApp({ config, store, bots, sources, log = console }) {
     redirect(res, `/accounts?done=${f.get('action') === 'delete' ? 'delete' : 'save'}`);
   }
 
+  function apiPage(res, status, extra = {}) {
+    html(res, status, views.api({
+      tokens: store.apiTokens(), webhooks: store.webhooks(), accounts: store.accountDirectory(), deliveries: store.deliveries(),
+      stopped: store.stoppedDeliveries(), publicUrl: config.publicUrl, ...extra,
+    }));
+  }
+
+  /** Quyền chung của khóa API và webhook. Danh sách trống nghĩa là "tất cả" nên không được lưu nhầm. */
+  function readAccess(f) {
+    const some = f.get('scope') !== 'all';
+    return {
+      name: (f.get('name') || '').trim().slice(0, 60), some, show_balance: f.has('show_balance') ? 1 : 0,
+      direction: ['in', 'out'].includes(f.get('direction')) ? f.get('direction') : 'both',
+      accounts: some ? f.getAll('account').filter((a) => ACCOUNT_PATTERN.test(a)).join(' ') : '',
+    };
+  }
+  const accessProblem = (d) => (!d.name ? 'Hãy đặt tên để dễ nhận ra.' : d.some && !d.accounts ? 'Hãy chọn ít nhất một tài khoản, hoặc chọn "Tất cả tài khoản".' : null);
+
+  async function onTokenForm(req, res) {
+    const f = await readForm(req), action = f.get('action'), id = Number(f.get('id'));
+    if (action !== 'add' && !store.apiToken(id)) throw new HttpError(404, 'Không tìm thấy API Token');
+    if (action === 'delete') { store.deleteApiToken(id); return redirect(res, '/api?done=delete'); }
+    if (action !== 'add' && action !== 'save') throw new HttpError(400, 'Thao tác không hợp lệ');
+    const draft = readAccess(f), problem = accessProblem(draft);
+    const key = action === 'add' ? 'token-new' : `token-${id}`;
+    if (problem) return apiPage(res, 400, { draft: { ...draft, key }, notice: { key, bad: true, text: problem } });
+    if (action === 'save') { store.updateApiToken(id, draft); return redirect(res, '/api?done=save'); }
+    const { token, ...rest } = newApiToken();
+    store.addApiToken({ ...draft, ...rest });
+    apiPage(res, 200, { created: { label: `API Token "${draft.name}"`, value: token } });
+  }
+
+  async function onWebhookForm(req, res) {
+    const f = await readForm(req), action = f.get('action'), id = Number(f.get('id')), adding = action === 'add';
+    const old = adding ? null : store.webhook(id);
+    if (!adding && !old) throw new HttpError(404, 'Không tìm thấy webhook');
+    if (action === 'delete') { store.deleteWebhook(id); return redirect(res, '/api?done=delete'); }
+    if (!['add', 'save', 'test'].includes(action)) throw new HttpError(400, 'Thao tác không hợp lệ');
+    const typed = (f.get('secret') || '').trim(), auth = ['apikey', 'none'].includes(f.get('auth')) ? f.get('auth') : 'hmac';
+    const draft = { ...readAccess(f), url: (f.get('url') || '').trim(), auth, active: adding || f.has('active') ? 1 : 0 };
+    const key = adding ? 'hook-new' : `hook-${id}`;
+    let problem = accessProblem(draft) || webhookUrlProblem(draft.url, config);
+    if (!problem && typed && !/^[\x21-\x7e]{8,200}$/.test(typed)) problem = 'Khóa phải có từ 8 đến 200 ký tự, không dấu và không có khoảng trắng.';
+    // Không đưa khóa vừa nhập trở lại trang.
+    if (problem) return apiPage(res, 400, { draft: { ...draft, key }, notice: { key, bad: true, text: problem } });
+    const kept = old?.auth === auth ? old.secret : '';
+    const generated = auth !== 'none' && !typed && !kept ? newWebhookSecret() : '';
+    const saved = { ...draft, secret: auth === 'none' ? '' : typed || kept || generated };
+    const hookId = adding ? store.addWebhook(saved) : (store.updateWebhook(id, saved), id);
+    const created = generated ? { label: `Khóa của webhook "${draft.name}"`, value: generated } : null;
+    if (action !== 'test') return created ? apiPage(res, 200, { created }) : redirect(res, `/api?done=${adding ? 'hook' : 'save'}`);
+    const allowed = accountList(draft.accounts);
+    const failed = await webhooks.test(saved, store.accountDirectory().find((a) => !a.virtual && (!allowed.length || allowed.includes(a.number))));
+    const off = draft.active ? '' : ' Webhook này đang TẮT nên giao dịch thật sẽ không được gửi.';
+    apiPage(res, 200, { created, notice: { key: `hook-${hookId}`, bad: !!failed || !!off, text: (failed ? `Đã lưu, nhưng gửi thử không được: ${failed}.` : 'Đã lưu và gửi thử thành công.') + off } });
+  }
+
   async function route(req, res) {
     const url = new URL(req.url, 'http://localhost');
+    if (url.pathname.startsWith('/userapi/')) return api(req, res, url);
     const key = `${req.method} ${url.pathname}`;
     const hook = req.method === 'POST' && /^\/webhook\/sepay(?:\/([0-9a-f]{24}))?$/.exec(url.pathname);
     if (hook) return onWebhook(req, res, hook[1] || '');
@@ -340,6 +402,13 @@ export function createApp({ config, store, bots, sources, log = console }) {
       case 'POST /sepay': return onSourceForm(req, res);
       case 'GET /accounts': return html(res, 200, views.accounts({ accounts: store.accountDirectory(), sync: sources.syncState(), done: url.searchParams.get('done') }));
       case 'POST /accounts': return onAccountForm(req, res);
+      case 'GET /api': return apiPage(res, 200, { done: url.searchParams.get('done') });
+      case 'POST /api/tokens': return onTokenForm(req, res);
+      case 'POST /api/webhooks': return onWebhookForm(req, res);
+      case 'POST /api/retry':
+        store.retryDeliveries();
+        webhooks.drain();
+        return redirect(res, '/api?done=retry');
       case 'GET /status': return html(res, 200, views.status({ sources: sources.list(), bots: bots.list(), problems: store.outboxProblems() }));
       case 'POST /retry':
         store.retryFailed();

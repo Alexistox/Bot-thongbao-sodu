@@ -7,6 +7,7 @@ Website và bot Telegram báo biến động số dư ngân hàng, nhận dữ l
 - Mẫu tin nhắn riêng cho từng chat, dùng biến `{{amount}}` kiểu SePay, có xem trước
 - Đặt tên tài khoản, đổi tên và ID chat, gửi tin mẫu để kiểm tra kết nối (gửi được thì lưu luôn)
 - Website xem, tìm, lọc giao dịch và tải CSV
+- API và webhook gửi đi theo định dạng SePay, mỗi khóa chỉ thấy tài khoản được chọn
 - Lệnh bot: `/sodu`, `/homnay`, `/thang`, `/gd`, `/id`
 - Bỏ qua webhook trùng, tự gửi lại khi Telegram lỗi
 
@@ -64,6 +65,26 @@ Webhook không gửi tên chủ tài khoản. Để lấy tên và danh sách t�
 ## Nhiều tài khoản SePay
 
 Trang **Tài khoản SePay** cho phép thêm nhiều tài khoản, mỗi tài khoản có URL webhook, khóa xác thực và API Token riêng. Tài khoản đầu tiên lấy từ `.env` ở lần chạy đầu và giữ URL `/webhook/sepay`. Khóa lưu trong `data/`, vì vậy hãy giữ kín cả bản sao lưu.
+
+## API và webhook cho phần mềm khác
+
+Trang **API và webhook** tạo API Token và webhook gửi đi. Mỗi cái chọn riêng tài khoản, loại giao dịch và có được xem số dư hay không.
+
+API giống `my.sepay.vn/userapi`, chỉ đổi tên miền:
+
+```bash
+curl "https://ten-mien-cua-ban/userapi/transactions/list?limit=20" -H "Authorization: Bearer API_TOKEN"
+```
+
+Có `transactions` và `bankaccounts`, mỗi nhóm gồm `list`, `count`, `details/{id}`. Khác SePay ở các điểm:
+
+- `id` giao dịch là số thứ tự trên website này; `id` tài khoản là số tài khoản
+- Số dư là 0 khi khóa không được xem số dư
+- Mỗi token gọi tối đa 5 lần mỗi giây
+
+Webhook gửi đi có cùng nội dung và cách ký HMAC/API Key với SePay. Bên nhận trả mã 2xx là xong; lỗi thì gửi lại 12 lần trong khoảng 16 giờ. Một giao dịch có thể tới hai lần nên bên nhận cần bỏ qua `id` đã xử lý.
+
+API Token chỉ lưu dạng băm, không xem lại được. Khóa webhook lưu trong `data/`.
 
 ## Nhiều bot
 

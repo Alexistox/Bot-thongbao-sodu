@@ -1,13 +1,29 @@
-// Tiện ích cho trang Chat nhận tin và Bot Telegram. Các form vẫn lưu được khi trình duyệt tắt JavaScript.
+// Tiện ích cho các trang có form. Các form vẫn lưu được khi trình duyệt tắt JavaScript.
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-confirm]');
   if (b && !confirm(b.dataset.confirm)) e.preventDefault();
 });
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-copy]');
+  if (!b) return;
+  const source = document.getElementById(b.dataset.copy);
+  try { await navigator.clipboard.writeText(source.textContent); b.textContent = 'Đã chép'; } catch { getSelection().selectAllChildren(source); }
+});
+for (const pick of document.querySelectorAll('.pick')) {
+  const { form } = pick.querySelector('[name=scope]');
+  const boxes = [...pick.querySelectorAll('[name=account]')];
+  form.addEventListener('change', ({ target: t }) => {
+    if (t.name === 'account' && t.checked) form.elements.scope.value = 'some';
+    if (t.name === 'scope' && t.value === 'all') for (const x of boxes) x.checked = false;
+    if (t.name !== 'account' && t.name !== 'scope') return;
+    const names = boxes.filter((x) => x.checked).map((x) => x.dataset.label);
+    pick.querySelector('summary').textContent = form.elements.scope.value === 'some' ? names.join(', ') || 'Chưa chọn tài khoản' : 'Tất cả tài khoản';
+  });
+}
 for (const form of document.querySelectorAll('form.chat')) {
   const area = form.elements.template;
   const bubble = form.querySelector('.bubble');
   const error = form.querySelector('[data-error]');
-  const boxes = [...form.querySelectorAll('[name=account]')];
   let timer, latest = 0;
 
   const refresh = () => {
@@ -29,18 +45,9 @@ for (const form of document.querySelectorAll('form.chat')) {
     area.focus();
     refresh();
   };
-  const summarize = () => {
-    const some = form.elements.scope.value === 'some';
-    const names = boxes.filter((x) => x.checked).map((x) => x.dataset.label);
-    form.querySelector('.pick summary').textContent = some ? names.join(', ') || 'Chưa chọn tài khoản' : 'Tất cả tài khoản';
-  };
-
   form.addEventListener('input', refresh);
   form.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.name === 'account' && t.checked) form.elements.scope.value = 'some';
-    if (t.name === 'scope' && t.value === 'all') for (const x of boxes) x.checked = false;
-    if (t.name === 'account' || t.name === 'scope') summarize();
     if ('insert' in t.dataset && t.value) { insert(t.value); t.value = ''; }
     refresh();
   });

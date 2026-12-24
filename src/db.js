@@ -9,6 +9,7 @@ const TRANSACTIONS = `CREATE TABLE IF NOT EXISTS transactions (
   code TEXT NOT NULL, content TEXT NOT NULL, type TEXT NOT NULL, description TEXT NOT NULL,
   amount INTEGER NOT NULL, balance INTEGER NOT NULL, reference TEXT NOT NULL,
   raw TEXT NOT NULL, received_at INTEGER NOT NULL,
+  seq INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (source_id, id)
 );
 CREATE INDEX IF NOT EXISTS tx_date ON transactions(date DESC, id DESC);
@@ -58,6 +59,20 @@ CREATE TABLE IF NOT EXISTS sources (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
   webhook_secret TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', api_token TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, hint TEXT NOT NULL,
+  accounts TEXT NOT NULL, direction TEXT NOT NULL, show_balance INTEGER NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS webhooks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, url TEXT NOT NULL, auth TEXT NOT NULL, secret TEXT NOT NULL, active INTEGER NOT NULL,
+  accounts TEXT NOT NULL, direction TEXT NOT NULL, show_balance INTEGER NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, hook_id INTEGER NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL,
+  error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries(status, hook_id, next_at);
 CREATE TABLE IF NOT EXISTS linked_accounts (
   number TEXT PRIMARY KEY, holder TEXT NOT NULL, label TEXT NOT NULL, bank TEXT NOT NULL, bank_full TEXT NOT NULL,
   balance INTEGER NOT NULL, last_transaction TEXT NOT NULL, active INTEGER NOT NULL, synced_at INTEGER NOT NULL
@@ -66,6 +81,7 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
 
 // Cột thêm sau phiên bản đầu, bổ sung vào cơ sở dữ liệu đã có.
 const ADDED_COLUMNS = [
+  ['transactions', 'seq', 'INTEGER NOT NULL DEFAULT 0'], // số thứ tự nhận, làm id trong API và webhook vì mã SePay có thể trùng giữa hai tài khoản SePay
   ['chats', 'name', "TEXT NOT NULL DEFAULT ''"], // tên tự đặt, trống thì dùng tên trên Telegram
   ['chats', 'template', "TEXT NOT NULL DEFAULT ''"], // trống là mẫu mặc định
   ['chats', 'bot_id', 'INTEGER NOT NULL DEFAULT 1'],
@@ -73,6 +89,8 @@ const ADDED_COLUMNS = [
   ['outbox', 'tx_ref', "TEXT NOT NULL DEFAULT ''"], // "nguồn:mã giao dịch", hoặc "test" với tin thử
   ['outbox', 'tx_amount', 'INTEGER NOT NULL DEFAULT 0'], // âm là tiền ra
   ['linked_accounts', 'source_id', 'INTEGER NOT NULL DEFAULT 1'],
+  ['linked_accounts', 'bank_bin', "TEXT NOT NULL DEFAULT ''"],
+  ['linked_accounts', 'bank_code', "TEXT NOT NULL DEFAULT ''"],
   ['sessions', 'remember', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 /** Một chat Telegram có thể dùng nhiều bot, nên chats.id gồm cả bot lẫn ID chat. */
@@ -118,6 +136,9 @@ export function openStore(path, seed = {}) {
       db.exec('PRAGMA user_version=2; COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
   }
+  db.exec(`CREATE INDEX IF NOT EXISTS tx_seq ON transactions(seq);
+    UPDATE transactions SET seq = n.seq FROM (SELECT source_id, id, (SELECT MAX(seq) FROM transactions) + ROW_NUMBER() OVER (ORDER BY received_at, id) AS seq
+      FROM transactions WHERE seq=0) n WHERE transactions.source_id=n.source_id AND transactions.id=n.id`);
   const cache = new Map();
   const q = (sql) => cache.get(sql) || cache.set(sql, db.prepare(sql)).get(sql);
 
@@ -140,6 +161,26 @@ export function openStore(path, seed = {}) {
     return [c.join(' AND '), a];
   };
 
+  /** Phần giao dịch mà một khóa API được thấy. Phải cùng quy tắc với matches(). */
+  const sharedWhere = (access, { only, account, from, to, since, reference, amountIn, amountOut } = {}) => {
+    const c = ['1=1'], a = [], allowed = accountList(access.accounts);
+    const add = (sql, ...v) => { c.push(sql); a.push(...v); };
+    if (allowed.length) {
+      const marks = allowed.map(() => '?').join(',');
+      add(`(account IN (${marks}) OR sub_account IN (${marks}))`, ...allowed, ...allowed);
+    }
+    if (access.direction !== 'both') add('type = ?', access.direction);
+    if (only != null) add('seq = ?', only);
+    if (account) add('account = ?', account);
+    if (from) add('date >= ?', from);
+    if (to) add('date <= ?', to);
+    if (since != null) add('seq >= ?', since);
+    if (reference) add('reference = ?', reference);
+    if (amountIn != null) add("type = 'in' AND amount = ?", amountIn);
+    if (amountOut != null) add("type = 'out' AND amount = ?", amountOut);
+    return [c.join(' AND '), a];
+  };
+
   const store = {
     db,
     /** t: giao dịch của tin này. test: bot kế toán chỉ trả lời, không ghi sổ. */
@@ -152,11 +193,13 @@ export function openStore(path, seed = {}) {
     saveTransaction(t, render) {
       return tx(() => {
         const r = q(`INSERT OR IGNORE INTO transactions
-          (source_id, id, gateway, date, account, sub_account, code, content, type, description, amount, balance, reference, raw, received_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(t.source_id ?? 1, t.id, t.gateway, t.date, t.account, t.sub_account, t.code, t.content,
+          (source_id, id, gateway, date, account, sub_account, code, content, type, description, amount, balance, reference, raw, received_at, seq)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM transactions))`).run(t.source_id ?? 1, t.id, t.gateway, t.date, t.account, t.sub_account, t.code, t.content,
           t.type, t.description, t.amount, t.balance, t.reference, t.raw, Date.now());
         if (!r.changes) return false;
         for (const chat of store.approvedChats()) if (matches(chat, t)) store.enqueue(chat.id, render(t, chat), t);
+        const { seq } = q('SELECT seq FROM transactions WHERE source_id=? AND id=?').get(t.source_id ?? 1, t.id), now = Date.now();
+        for (const h of store.webhooks()) if (h.active && matches(h, t)) q('INSERT INTO deliveries (hook_id, seq, next_at, created_at) VALUES (?,?,?,?)').run(h.id, seq, now, now);
         return true;
       });
     },
@@ -186,16 +229,16 @@ export function openStore(path, seed = {}) {
       tx(() => {
         q('DELETE FROM linked_accounts WHERE source_id=?').run(sourceId);
         for (const a of list) {
-          q(`INSERT OR REPLACE INTO linked_accounts (number, holder, label, bank, bank_full, balance, last_transaction, active, synced_at, source_id)
-            VALUES (?,?,?,?,?,?,?,?,?,?)`)
-            .run(a.number, a.holder, a.label, a.bank, a.bank_full, a.balance, a.last_transaction, a.active, Date.now(), sourceId);
+          q(`INSERT OR REPLACE INTO linked_accounts (number, holder, label, bank, bank_full, balance, last_transaction, active, synced_at, source_id, bank_bin, bank_code)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+            .run(a.number, a.holder, a.label, a.bank, a.bank_full, a.balance, a.last_transaction, a.active, Date.now(), sourceId, a.bank_bin || '', a.bank_code || '');
         }
       });
     },
     /** Mọi tài khoản đã khai báo hoặc từng có giao dịch, kể cả tài khoản ảo. */
     accountDirectory: () => q(`SELECT n.number, MAX(n.virtual) AS virtual, MAX(n.used) AS used, COALESCE(b.name,'') AS custom_name,
         COALESCE(NULLIF(b.name,''), l.holder, '') AS name, COALESCE(NULLIF(b.bank,''), l.bank, MAX(n.gateway), '') AS bank,
-        l.number IS NOT NULL AS linked, l.holder, l.label, l.bank_full, l.balance, l.last_transaction, l.active, l.synced_at,
+        l.number IS NOT NULL AS linked, l.holder, l.label, l.bank_full, l.bank_bin, l.bank_code, l.balance, l.last_transaction, l.active, l.synced_at,
         (SELECT name FROM sources s WHERE s.id=l.source_id) AS source
       FROM (SELECT account AS number, gateway, 0 AS virtual, 1 AS used FROM transactions
         UNION SELECT sub_account, gateway, 1, 1 FROM transactions WHERE sub_account<>''
@@ -299,7 +342,46 @@ export function openStore(path, seed = {}) {
     session: (token) => q('SELECT * FROM sessions WHERE token=? AND expires_at>?').get(token, Date.now()),
     renewSession: (token, expires) => q('UPDATE sessions SET expires_at=? WHERE token=?').run(expires, token),
     dropSession: (token) => q('DELETE FROM sessions WHERE token=?').run(token),
+    apiTokens: () => q('SELECT * FROM api_tokens ORDER BY id').all(),
+    apiToken: (id) => q('SELECT * FROM api_tokens WHERE id=?').get(id),
+    apiTokenByHash: (h) => q('SELECT * FROM api_tokens WHERE token_hash=?').get(h),
+    addApiToken: (f) => Number(q('INSERT INTO api_tokens (name, token_hash, hint, accounts, direction, show_balance, created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(f.name, f.token_hash, f.hint, f.accounts, f.direction, f.show_balance, Date.now()).lastInsertRowid),
+    updateApiToken: (id, f) => q('UPDATE api_tokens SET name=?, accounts=?, direction=?, show_balance=? WHERE id=?').run(f.name, f.accounts, f.direction, f.show_balance, id),
+    touchApiToken: (id, at) => q('UPDATE api_tokens SET last_used_at=? WHERE id=?').run(at, id),
+    deleteApiToken: (id) => q('DELETE FROM api_tokens WHERE id=?').run(id),
+    sharedTransactions(access, filter, limit) {
+      const [w, a] = sharedWhere(access, filter);
+      return q(`SELECT * FROM transactions WHERE ${w} ORDER BY seq DESC LIMIT ?`).all(...a, limit);
+    },
+    sharedCount(access, filter) {
+      const [w, a] = sharedWhere(access, filter);
+      return q(`SELECT COUNT(*) AS n FROM transactions WHERE ${w}`).get(...a).n;
+    },
+    transactionBySeq: (seq) => q('SELECT * FROM transactions WHERE seq=?').get(seq),
+    webhooks: () => q('SELECT * FROM webhooks ORDER BY id').all(),
+    webhook: (id) => q('SELECT * FROM webhooks WHERE id=?').get(id),
+    addWebhook: (f) => Number(q('INSERT INTO webhooks (name, url, auth, secret, active, accounts, direction, show_balance, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(f.name, f.url, f.auth, f.secret, f.active, f.accounts, f.direction, f.show_balance, Date.now()).lastInsertRowid),
+    updateWebhook(id, f) {
+      tx(() => {
+        q('UPDATE webhooks SET name=?, url=?, auth=?, secret=?, active=?, accounts=?, direction=?, show_balance=? WHERE id=?')
+          .run(f.name, f.url, f.auth, f.secret, f.active, f.accounts, f.direction, f.show_balance, id);
+        if (!f.active) q("UPDATE deliveries SET status='failed', error='Webhook đã tắt' WHERE hook_id=? AND status='pending'").run(id);
+      });
+    },
+    deleteWebhook: (id) => q('DELETE FROM webhooks WHERE id=?').run(id),
+    dueWebhooks: (now) => q("SELECT DISTINCT hook_id FROM deliveries WHERE status='pending' AND next_at<=?").all(now),
+    nextDelivery: (hookId, now) => q("SELECT * FROM deliveries WHERE hook_id=? AND status='pending' AND next_at<=? ORDER BY id LIMIT 1").get(hookId, now),
+    finishDelivery: (id, status, error = '') => q('UPDATE deliveries SET status=?, attempts=attempts+1, error=? WHERE id=?').run(status, error, id),
+    retryDelivery: (id, error, nextAt) => q("UPDATE deliveries SET attempts=attempts+1, error=?, next_at=? WHERE id=? AND status='pending'").run(error, nextAt, id),
+    deliveries: () => q(`SELECT d.*, w.name AS hook, t.type, t.amount, t.account FROM deliveries d JOIN webhooks w ON w.id=d.hook_id
+      JOIN transactions t ON t.seq=d.seq ORDER BY d.id DESC LIMIT 30`).all(),
+    stoppedDeliveries: () => q("SELECT COUNT(*) AS n FROM deliveries d JOIN webhooks w ON w.id=d.hook_id WHERE d.status='failed' AND w.active=1").get().n,
+    retryDeliveries: () => q(`UPDATE deliveries SET status='pending', attempts=0, next_at=? WHERE status='failed'
+      AND hook_id IN (SELECT id FROM webhooks WHERE active=1)`).run(Date.now()),
     cleanup() {
+      q("DELETE FROM deliveries WHERE status<>'pending' AND created_at<?").run(Date.now() - 30 * 86400e3);
       q('DELETE FROM sessions WHERE expires_at<=?').run(Date.now());
       q("DELETE FROM outbox WHERE status='sent' AND created_at<?").run(Date.now() - 30 * 86400e3);
       q("DELETE FROM ledger_jobs WHERE status<>'pending' AND created_at<?").run(Date.now() - 30 * 86400e3);

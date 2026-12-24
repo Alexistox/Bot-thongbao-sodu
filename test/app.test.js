@@ -6,7 +6,9 @@ import { once } from 'node:events';
 import { chatKey, openStore } from '../src/db.js';
 import { createBots } from '../src/bots.js';
 import { createLedger } from '../src/ledger.js';
+import { checkAuth, parsePayload } from '../src/sepay.js';
 import { createSources } from '../src/sources.js';
+import { createWebhooks } from '../src/webhooks.js';
 import { createApp } from '../src/web.js';
 import { loadConfig } from '../src/config.js';
 import { PRESETS, renderTemplate, templateError, testLabel } from '../src/template.js';
@@ -55,10 +57,11 @@ async function setup(t, over = {}, ledgerUrls = []) {
   const bot = bots.get(1);
   const config = { publicUrl: 'https://x.test', host: '127.0.0.1', port: 1, adminPassword: 'mat-khau-rat-dai', maxSkew: 300 };
   const sources = createSources({ store, url: `http://127.0.0.1:${tg.address().port}/list`, log: quiet });
-  const app = createApp({ config, store, bots, sources, log: quiet }).listen(0, '127.0.0.1');
+  const webhooks = createWebhooks({ store, log: quiet });
+  const app = createApp({ config, store, bots, sources, webhooks, log: quiet }).listen(0, '127.0.0.1');
   await once(app, 'listening');
   const base = `http://127.0.0.1:${app.address().port}`;
-  t.after(async () => { await bots.stop(); await ledger.stop(); app.close(); app.closeAllConnections(); tg.close(); tg.closeAllConnections(); store.close(); });
+  t.after(async () => { await bots.stop(); await ledger.stop(); await webhooks.stop(); app.close(); app.closeAllConnections(); tg.close(); tg.closeAllConnections(); store.close(); });
   const chat = (id, o = {}) => {
     store.registerChat(1, id, 'Chat ' + id, 'group');
     store.updateChat(K(id), { approved: true, direction: 'both', accounts: '', keyword: '', min_amount: 0, show_balance: true, ...o });
@@ -72,7 +75,7 @@ async function setup(t, over = {}, ledgerUrls = []) {
   };
   const form = (path, data, cookie = '', origin = config.publicUrl) => fetch(base + path, { method: 'POST', redirect: 'manual', body: new URLSearchParams(data), headers: { cookie, origin } });
   const login = async () => (await form('/login', { password: config.adminPassword })).headers.get('set-cookie').split(';')[0];
-  return { api, ledger, sources, store, bots, bot, sent, replies, base, chat, hook, form, login };
+  return { webhooks, api, ledger, sources, store, bots, bot, sent, replies, base, chat, hook, form, login };
 }
 
 test('webhook hợp lệ: lưu, báo tin, bỏ qua bản trùng', async (t) => {
@@ -303,7 +306,7 @@ test('nâng cấp cơ sở dữ liệu của phiên bản đầu, giữ nguyên 
     assert.equal(s.due(1, Date.now())[0].target, '1');
     assert.equal(s.bots().length, 1);
     assert.deepEqual(s.sources().map((x) => [x.path, x.webhook_secret]), [['', 'ENV']]);
-    assert.deepEqual(s.transactions().map((x) => [x.id, x.source_id, x.content]), [[7, 1, 'cu']]);
+    assert.deepEqual(s.transactions().map((x) => [x.id, x.source_id, x.content, x.seq]), [[7, 1, 'cu', 1]]);
     assert.equal(s.approvedChats()[0].template, '');
     assert.equal(s.session('t').remember, 0);
     s.close();
@@ -473,4 +476,144 @@ test('cấu hình bot kế toán: chỉ địa chỉ trong máy và phải có k
   assert.deepEqual(loadConfig({ ...env, LEDGER_URLS: url, LEDGER_SECRET: 'S'.repeat(32) }).ledgerUrls, [url]);
   assert.throws(() => loadConfig({ ...env, LEDGER_URLS: url }), /LEDGER_SECRET/);
   assert.throws(() => loadConfig({ ...env, LEDGER_URLS: 'https://khac.test/notice', LEDGER_SECRET: 'S'.repeat(32) }), /LEDGER_URLS/);
+});
+
+const SECOND = { id: 5, accountNumber: '999', content: 'khac', transferType: 'out', transferAmount: 7000, accumulated: 88, referenceCode: 'FT2', description: 'SD 88' };
+
+test('API Token: chỉ thấy tài khoản, loại giao dịch và số dư được cấp', async (t) => {
+  const s = await setup(t);
+  await s.hook(payload()); await s.hook(payload(SECOND)); await s.hook(payload({ id: 6, accountNumber: '777', subAccount: 'VA1' }));
+  const cookie = await s.login();
+  const make = async (o) => {
+    const r = await s.form('/api/tokens', { action: 'add', name: 'KT', direction: 'both', scope: 'some', ...o }, cookie);
+    return { status: r.status, token: /sodu_[\w-]{43}/.exec(await r.text())?.[0] };
+  };
+  const get = async (path, token, o = {}) => {
+    const r = await fetch(s.base + '/userapi/' + path, { headers: token ? { authorization: `Bearer ${token}` } : {}, ...o });
+    return { status: r.status, headers: r.headers, body: await r.json() };
+  };
+  // Mỗi khóa gọi tối đa 5 lần một giây, nên mỗi nhóm kiểm tra dùng khóa riêng.
+  const one = (await make({ account: '999', show_balance: 'on' })).token;
+  const list = await get('transactions/list', one);
+  assert.deepEqual(list.body, { status: 200, error: null, messages: { success: true }, transactions: [{
+    id: '2', bank_brand_name: 'Vietcombank', account_number: '999', transaction_date: '2024-07-02 11:08:33', amount_out: '7000.00', amount_in: '0.00', accumulated: '88.00',
+    transaction_content: 'khac', reference_number: 'FT2', code: null, sub_account: '', bank_account_id: '999' }] });
+  assert.deepEqual((await get('transactions/list?account_number=1017588888', one)).body.transactions, []);
+  assert.equal((await get('transactions/details/1', one)).status, 404);
+  assert.equal((await get('transactions/details/2', one)).body.transaction.id, '2');
+  assert.deepEqual((await get('bankaccounts/list', one)).body.bankaccounts.map((a) => [a.account_number, a.accumulated]), [['999', '88.00']]);
+  const over = await get('transactions/count', one);
+  assert.equal(over.status, 429);
+  assert.equal(over.headers.get('retry-after'), '1');
+
+  const hidden = (await make({ account: '999' })).token;
+  assert.equal((await get('transactions/list', hidden)).body.transactions[0].accumulated, '0.00');
+  assert.equal((await get('bankaccounts/details/999', hidden)).body.bankaccount.accumulated, '0.00');
+  assert.equal((await get('bankaccounts/details/1017588888', hidden)).status, 404);
+
+  const all = (await make({ scope: 'all', direction: 'in' })).token;
+  assert.deepEqual((await get('transactions/list', all)).body.transactions.map((x) => x.id), ['3', '1']);
+  assert.equal((await get('transactions/count?since_id=2&transaction_date_max=2024-07-02', all)).body.count_transactions, 1);
+  assert.equal((await get('transactions/list?transaction_date_min=hom-qua', all)).status, 400);
+  assert.equal((await get('transactions/list', all, { method: 'POST' })).status, 405);
+  const virtual = (await make({ account: 'VA1' })).token;
+  assert.deepEqual((await get('transactions/list', virtual)).body.transactions.map((x) => x.id), ['3']);
+
+  assert.equal((await make({})).status, 400); // không chọn tài khoản nào thì không được hiểu là tất cả
+  assert.equal((await get('transactions/list')).status, 401);
+  assert.equal((await get('transactions/list', 'sodu_sai')).body.messages.success, false);
+  assert.ok(!JSON.stringify(s.store.apiTokens()).includes(one));
+  assert.ok(!(await (await fetch(s.base + '/api', { headers: { cookie } })).text()).includes(one));
+  await s.form('/api/tokens', { action: 'save', id: '4', name: 'KT', scope: 'some', account: '999' }, cookie);
+  assert.deepEqual((await get('transactions/list', virtual)).body.transactions.map((x) => x.id), ['2']);
+  await s.form('/api/tokens', { action: 'delete', id: '4' }, cookie);
+  assert.equal((await get('transactions/list', virtual)).status, 401);
+  assert.equal((await fetch(s.base + '/api', { redirect: 'manual' })).status, 303);
+});
+
+test('webhook gửi đi: đúng tài khoản, ký như SePay, gửi lại, tắt và thu hẹp quyền', async (t) => {
+  const s = await setup(t), got = [];
+  let status = 200, reply = '{"success":true}';
+  const target = createServer(async (req, res) => {
+    let raw = ''; for await (const c of req) raw += c;
+    got.push({ raw, headers: req.headers, body: JSON.parse(raw) });
+    res.writeHead(status, status === 302 ? { location: '/khac' } : {}).end(reply);
+  }).listen(0, '127.0.0.1');
+  await once(target, 'listening');
+  t.after(() => { target.close(); target.closeAllConnections(); });
+  const cookie = await s.login(), url = `http://127.0.0.1:${target.address().port}/nhan`;
+  const save = (o) => s.form('/api/webhooks', { action: 'save', id: '1', name: 'Web', url, auth: 'hmac', active: 'on', scope: 'some', account: '999', direction: 'both', ...o }, cookie);
+  const page = await (await save({ action: 'add' })).text();
+  const secret = /whsec_[\w-]+/.exec(page)[0];
+  await s.hook(payload()); await s.hook(payload(SECOND)); await s.hook(payload(SECOND)); await s.webhooks.drain();
+  assert.equal(got.length, 1);
+  assert.deepEqual(got[0].body, { id: 2, gateway: 'Vietcombank', transactionDate: '2024-07-02 11:08:33', accountNumber: '999', subAccount: '', code: null,
+    content: 'khac', transferType: 'out', description: '', transferAmount: 7000, accumulated: 0, referenceCode: 'FT2' });
+  assert.equal(checkAuth(got[0].headers, Buffer.from(got[0].raw), { webhookSecret: secret, maxSkew: 300 }), null);
+  assert.equal(parsePayload(Buffer.from(got[0].raw)).amount, 7000);
+
+  for (const [code, text, reason] of [[500, '', /HTTP 500/], [200, '{"success":false}', /success: false/], [302, '', /chuyển hướng/]]) {
+    status = code; reply = text;
+    const id = 100 + got.length;
+    await s.hook(payload({ ...SECOND, id })); await s.webhooks.drain();
+    const last = s.store.deliveries()[0];
+    assert.equal(last.status, 'pending');
+    assert.match(last.error, reason);
+    assert.ok(last.next_at > Date.now() + 50e3);
+  }
+  status = 200; reply = 'ok';
+  const due = () => s.store.db.exec('UPDATE deliveries SET next_at=0');
+  const before = got.length;
+  due(); await s.webhooks.drain();
+  assert.equal(got.length, before + 3);
+  assert.ok(s.store.deliveries().every((d) => d.status === 'done'));
+
+  // Giao dịch đang chờ không được gửi nếu quyền đã bị thu hẹp.
+  status = 500;
+  await s.hook(payload({ ...SECOND, id: 200 })); await s.webhooks.drain();
+  await save({ account: '1017588888', show_balance: 'on' });
+  const mark = got.length;
+  due(); await s.webhooks.drain();
+  assert.equal(got.length, mark);
+  assert.equal(s.store.deliveries()[0].status, 'skipped');
+
+  // Gửi thử lưu luôn cài đặt, dùng id 0.
+  status = 200;
+  assert.match(await (await save({ action: 'test', auth: 'apikey', secret: 'khoa-rieng-1' })).text(), /gửi thử thành công/);
+  assert.equal(got.at(-1).body.id, 0);
+  assert.equal(got.at(-1).headers.authorization, 'Apikey khoa-rieng-1');
+  assert.equal(s.store.webhook(1).auth, 'apikey');
+  s.store.updateWebhook(1, { ...s.store.webhook(1), active: 0 });
+  const quietMark = got.length;
+  await s.hook(payload({ id: 300 })); await s.webhooks.drain();
+  assert.equal(got.length, quietMark);
+
+  for (const bad of ['ftp://a.test', 'khong-phai-url', 'https://x.test/webhook/sepay', 'http://127.0.0.1:1/webhook/sepay', 'https://a:b@c.test']) assert.equal((await save({ url: bad })).status, 400);
+  assert.equal((await save({ account: '' })).status, 400);
+  assert.equal((await s.form('/api/webhooks', { action: 'add' }, cookie, 'https://ke-xau.test')).status, 403);
+  await s.form('/api/webhooks', { action: 'delete', id: '1' }, cookie);
+  assert.equal(s.store.deliveries().length, 0);
+});
+
+test('một webhook đứng không chặn webhook khác, hết lượt thì dừng và gửi lại bằng tay', async (t) => {
+  const s = await setup(t), got = [];
+  let hang = null;
+  const target = createServer((req, res) => {
+    got.push(req.url);
+    if (req.url === '/treo') hang = res; else res.writeHead(req.url === '/hong' ? 500 : 204).end();
+  }).listen(0, '127.0.0.1');
+  await once(target, 'listening');
+  t.after(() => { target.close(); target.closeAllConnections(); });
+  for (const name of ['treo', 'nhanh', 'hong']) s.store.addWebhook({ name, url: `http://127.0.0.1:${target.address().port}/${name}`, auth: 'none', secret: '', active: 1, accounts: '', direction: 'both', show_balance: 1 });
+  await s.hook(payload());
+  while (!hang || !s.store.deliveries().some((d) => d.hook === 'nhanh' && d.status === 'done')) await new Promise((ok) => { setTimeout(ok, 5); });
+  hang.writeHead(200).end();
+  await s.webhooks.drain();
+  s.store.db.exec("UPDATE deliveries SET next_at=0, attempts=12 WHERE status='pending'");
+  await s.webhooks.drain();
+  assert.equal(s.store.stoppedDeliveries(), 1);
+  await s.form('/api/retry', {}, await s.login());
+  await s.webhooks.drain();
+  assert.equal(s.store.stoppedDeliveries(), 0);
+  assert.equal(got.filter((u) => u === '/hong').length, 3);
 });
