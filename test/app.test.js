@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { chatKey, openStore } from '../src/db.js';
 import { createBots } from '../src/bots.js';
+import { createLedger } from '../src/ledger.js';
 import { createSources } from '../src/sources.js';
 import { createApp } from '../src/web.js';
 import { loadConfig } from '../src/config.js';
@@ -22,7 +23,7 @@ const payload = (o = {}) => ({
   content: 'NGUYEN VAN A <b>chuyển</b> tien', transferType: 'in', description: '', transferAmount: 5000000, accumulated: 105000000, referenceCode: 'FT1', ...o,
 });
 
-async function setup(t, over = {}) {
+async function setup(t, over = {}, ledgerUrls = []) {
   const sent = [], replies = [], api = { status: 200, list: [] };
   const tg = createServer(async (req, res) => {
     let b = ''; for await (const c of req) b += c;
@@ -44,18 +45,20 @@ async function setup(t, over = {}) {
     if (!req.url.endsWith('/sendMessage')) return res.end('{"ok":true,"result":[]}');
     const r = replies.shift();
     if (!r) sent.push({ ...JSON.parse(b), via });
-    res.end(JSON.stringify(r || { ok: true, result: {} }));
+    const result = { message_id: 500 + sent.length, chat: { id: JSON.parse(b).chat_id }, from: { id: 9, is_bot: true, first_name: 'Tiền về' } };
+    res.end(JSON.stringify(r || { ok: true, result }));
   }).listen(0, '127.0.0.1');
   await once(tg, 'listening');
   const store = openStore(':memory:', { botToken: '1:T', webhookSecret: SECRET, apiToken: 'TOK', ...over });
-  const bots = createBots({ store, tokenPattern: /^\d+:\w+$/, apiBase: `http://127.0.0.1:${tg.address().port}`, log: quiet });
+  const ledger = createLedger({ store, urls: ledgerUrls, secret: 'S'.repeat(32), log: quiet });
+  const bots = createBots({ store, ledger, tokenPattern: /^\d+:\w+$/, apiBase: `http://127.0.0.1:${tg.address().port}`, log: quiet });
   const bot = bots.get(1);
   const config = { publicUrl: 'https://x.test', host: '127.0.0.1', port: 1, adminPassword: 'mat-khau-rat-dai', maxSkew: 300 };
   const sources = createSources({ store, url: `http://127.0.0.1:${tg.address().port}/list`, log: quiet });
   const app = createApp({ config, store, bots, sources, log: quiet }).listen(0, '127.0.0.1');
   await once(app, 'listening');
   const base = `http://127.0.0.1:${app.address().port}`;
-  t.after(async () => { await bots.stop(); app.close(); app.closeAllConnections(); tg.close(); tg.closeAllConnections(); store.close(); });
+  t.after(async () => { await bots.stop(); await ledger.stop(); app.close(); app.closeAllConnections(); tg.close(); tg.closeAllConnections(); store.close(); });
   const chat = (id, o = {}) => {
     store.registerChat(1, id, 'Chat ' + id, 'group');
     store.updateChat(K(id), { approved: true, direction: 'both', accounts: '', keyword: '', min_amount: 0, show_balance: true, ...o });
@@ -69,7 +72,7 @@ async function setup(t, over = {}) {
   };
   const form = (path, data, cookie = '', origin = config.publicUrl) => fetch(base + path, { method: 'POST', redirect: 'manual', body: new URLSearchParams(data), headers: { cookie, origin } });
   const login = async () => (await form('/login', { password: config.adminPassword })).headers.get('set-cookie').split(';')[0];
-  return { api, sources, store, bots, bot, sent, replies, base, chat, hook, form, login };
+  return { api, ledger, sources, store, bots, bot, sent, replies, base, chat, hook, form, login };
 }
 
 test('webhook hợp lệ: lưu, báo tin, bỏ qua bản trùng', async (t) => {
@@ -423,4 +426,51 @@ test('nhiều tài khoản SePay: URL, khóa, API Token riêng', async (t) => {
   assert.equal((await s.hook(payload({ id: 10 }), { path, headers: { authorization: 'Apikey AK' } })).status, 404);
   assert.equal(s.store.summary().count, count);
   assert.equal((await fetch(s.base + '/sepay', { redirect: 'manual' })).headers.get('location'), '/login');
+});
+
+test('báo thẳng sang bot kế toán: chỉ giao dịch thật, gửi lại khi lỗi', async (t) => {
+  const got = []; let status = 200;
+  const ledger = createServer(async (req, res) => {
+    let b = ''; for await (const c of req) b += c;
+    if (status === 200) got.push({ auth: req.headers.authorization, ...JSON.parse(b) });
+    res.statusCode = status; res.end('{"result":"booked"}');
+  }).listen(0, '127.0.0.1');
+  await once(ledger, 'listening');
+  t.after(() => { ledger.close(); ledger.closeAllConnections(); });
+  const s = await setup(t, {}, [`http://127.0.0.1:${ledger.address().port}/notice`]);
+  s.chat('-1001'); s.chat('-1002', { direction: 'out' });
+  await s.hook(payload({ id: 0 }));
+  await s.ledger.drain();
+  assert.deepEqual(got.map((g) => [g.chat_id, g.test, g.ref]), [['-1001', true, 'test'], ['-1002', true, 'test']]);
+  got.length = 0;
+  await s.form('/chats', { id: K('-1001'), new_id: '-1001', approved: '1', action: 'test', direction: 'both', scope: 'all', mode: 'default' }, await s.login());
+  await s.ledger.drain();
+  assert.deepEqual(got.map((g) => [g.chat_id, g.message_id, g.test, g.ref, g.amount]), [['-1001', 503, true, 'test', 20735000]]);
+  got.length = 0;
+  await s.hook(payload()); await s.hook(payload());
+  await s.ledger.drain();
+  assert.deepEqual(got, [{
+    auth: 'Bearer ' + 'S'.repeat(32), chat_id: '-1001', message_id: 504, direction: 'in', amount: 5000000, ref: '1:92704',
+    from: { id: 9, is_bot: true, first_name: 'Tiền về' },
+  }]);
+
+  status = 503;
+  await s.hook(payload({ id: 2, transferType: 'out', transferAmount: 700 }));
+  await s.ledger.drain();
+  assert.equal(got.length, 1);
+  assert.equal(s.sent.length, 6, 'bot kế toán lỗi không được làm tin Telegram gửi lại');
+  status = 200;
+  s.store.db.exec('UPDATE ledger_jobs SET next_at=0');
+  await s.ledger.drain();
+  assert.deepEqual(got.slice(1).map((g) => [g.chat_id, g.direction, g.amount]), [['-1001', 'out', 700], ['-1002', 'out', 700]]);
+  assert.equal(s.store.nextLedgerJob(`http://127.0.0.1:${ledger.address().port}/notice`, Date.now()), undefined);
+});
+
+test('cấu hình bot kế toán: chỉ địa chỉ trong máy và phải có khóa', () => {
+  const env = { PUBLIC_URL: 'https://x.test', ADMIN_PASSWORD: 'mat-khau-rat-dai' };
+  const url = 'http://127.0.0.1:3914/notice';
+  assert.deepEqual(loadConfig(env).ledgerUrls, []);
+  assert.deepEqual(loadConfig({ ...env, LEDGER_URLS: url, LEDGER_SECRET: 'S'.repeat(32) }).ledgerUrls, [url]);
+  assert.throws(() => loadConfig({ ...env, LEDGER_URLS: url }), /LEDGER_SECRET/);
+  assert.throws(() => loadConfig({ ...env, LEDGER_URLS: 'https://khac.test/notice', LEDGER_SECRET: 'S'.repeat(32) }), /LEDGER_URLS/);
 });

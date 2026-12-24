@@ -72,7 +72,7 @@ export function createApp({ config, store, bots, sources, log = console }) {
 
     if (tx.id === 0) {
       // "Gửi thử" của SePay dùng id giả: báo tin nhưng không lưu vào sổ giao dịch.
-      for (const c of store.approvedChats()) store.enqueue(c.id, messageFor(c, tx, true));
+      for (const c of store.approvedChats()) store.enqueue(c.id, messageFor(c, tx, true), tx, true);
     } else if (!store.saveTransaction({ ...tx, source_id: source.id }, (t, chat) => messageFor(chat, t))) {
       log.log(`[sepay] bỏ qua giao dịch trùng id=${tx.id}`);
     }
@@ -206,7 +206,8 @@ export function createApp({ config, store, bots, sources, log = console }) {
       };
       checkKey();
       if (action === 'test') {
-        try { await bots.get(draft.bot_id).send(found.id, messageFor(draft, sampleTx(draft), true)); } catch (e) {
+        const sample = sampleTx(draft);
+        try { await bots.get(draft.bot_id).sendTest(found.id, messageFor(draft, sample, true), sample.amount); } catch (e) {
           throw new HttpError(400, `Thấy "${found.title}" nhưng không gửi được tin, nên cài đặt chưa được lưu. (Telegram: ${e.message})`);
         }
         checkKey(); // danh sách có thể đã đổi trong lúc chờ Telegram

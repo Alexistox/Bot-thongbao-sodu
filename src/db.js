@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS outbox (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox(status, next_at);
+CREATE TABLE IF NOT EXISTS ledger_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, payload TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL,
+  error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ledger_due ON ledger_jobs(status, url, next_at);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bank_accounts (
   number TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', bank TEXT NOT NULL DEFAULT ''
@@ -64,6 +70,8 @@ const ADDED_COLUMNS = [
   ['chats', 'template', "TEXT NOT NULL DEFAULT ''"], // trống là mẫu mặc định
   ['chats', 'bot_id', 'INTEGER NOT NULL DEFAULT 1'],
   ['chats', 'chat_id', "TEXT NOT NULL DEFAULT ''"],
+  ['outbox', 'tx_ref', "TEXT NOT NULL DEFAULT ''"], // "nguồn:mã giao dịch", hoặc "test" với tin thử
+  ['outbox', 'tx_amount', 'INTEGER NOT NULL DEFAULT 0'], // âm là tiền ra
   ['linked_accounts', 'source_id', 'INTEGER NOT NULL DEFAULT 1'],
   ['sessions', 'remember', 'INTEGER NOT NULL DEFAULT 0'],
 ];
@@ -134,9 +142,11 @@ export function openStore(path, seed = {}) {
 
   const store = {
     db,
-    enqueue(chatId, text) {
+    /** t: giao dịch của tin này. test: bot kế toán chỉ trả lời, không ghi sổ. */
+    enqueue(chatId, text, t = null, test = false) {
       const now = Date.now();
-      q('INSERT INTO outbox (chat_id, text, next_at, created_at) VALUES (?, ?, ?, ?)').run(chatId, text, now, now);
+      q('INSERT INTO outbox (chat_id, text, next_at, created_at, tx_ref, tx_amount) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(chatId, text, now, now, t ? (test ? 'test' : `${t.source_id ?? 1}:${t.id}`) : '', t ? (t.type === 'in' ? t.amount : -t.amount) : 0);
     },
     /** Lưu giao dịch và xếp hàng tin nhắn trong cùng một transaction. Trả về false nếu trùng id. */
     saveTransaction(t, render) {
@@ -146,7 +156,7 @@ export function openStore(path, seed = {}) {
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(t.source_id ?? 1, t.id, t.gateway, t.date, t.account, t.sub_account, t.code, t.content,
           t.type, t.description, t.amount, t.balance, t.reference, t.raw, Date.now());
         if (!r.changes) return false;
-        for (const chat of store.approvedChats()) if (matches(chat, t)) store.enqueue(chat.id, render(t, chat));
+        for (const chat of store.approvedChats()) if (matches(chat, t)) store.enqueue(chat.id, render(t, chat), t);
         return true;
       });
     },
@@ -264,7 +274,22 @@ export function openStore(path, seed = {}) {
         q('DELETE FROM bots WHERE id=?').run(id);
       });
     },
-    markSent: (id) => q("UPDATE outbox SET status='sent', error='' WHERE id=?").run(id),
+    /** Đánh dấu đã gửi và xếp hàng báo sang bot kế toán trong cùng một transaction. */
+    markSent(id, jobs = []) {
+      tx(() => {
+        q("UPDATE outbox SET status='sent', error='' WHERE id=?").run(id);
+        store.addLedgerJobs(jobs);
+      });
+    },
+    addLedgerJobs(jobs) {
+      const now = Date.now();
+      for (const j of jobs) {
+        q('INSERT INTO ledger_jobs (url, payload, next_at, created_at) VALUES (?,?,?,?)').run(j.url, JSON.stringify(j.payload), now, now);
+      }
+    },
+    nextLedgerJob: (url, now) => q("SELECT * FROM ledger_jobs WHERE url=? AND status='pending' AND next_at<=? ORDER BY id LIMIT 1").get(url, now),
+    finishLedgerJob: (id, status, error = '') => q('UPDATE ledger_jobs SET status=?, attempts=attempts+1, error=? WHERE id=?').run(status, error, id),
+    retryLedgerJob: (id, error, nextAt) => q('UPDATE ledger_jobs SET attempts=attempts+1, error=?, next_at=? WHERE id=?').run(error, nextAt, id),
     markFailed: (id, error) => q("UPDATE outbox SET status='failed', attempts=attempts+1, error=? WHERE id=?").run(error, id),
     markRetry: (id, error, nextAt) => q('UPDATE outbox SET attempts=attempts+1, error=?, next_at=? WHERE id=?').run(error, nextAt, id),
     outboxProblems: () => q(`SELECT o.*, COALESCE(NULLIF(c.name,''), c.title) AS title FROM outbox o JOIN chats c ON c.id=o.chat_id
@@ -277,6 +302,7 @@ export function openStore(path, seed = {}) {
     cleanup() {
       q('DELETE FROM sessions WHERE expires_at<=?').run(Date.now());
       q("DELETE FROM outbox WHERE status='sent' AND created_at<?").run(Date.now() - 30 * 86400e3);
+      q("DELETE FROM ledger_jobs WHERE status<>'pending' AND created_at<?").run(Date.now() - 30 * 86400e3);
     },
     close: () => db.close(),
   };

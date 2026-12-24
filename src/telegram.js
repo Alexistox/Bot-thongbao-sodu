@@ -8,7 +8,7 @@ const sleep = (ms, signal) => new Promise((r) => {
   signal?.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true });
 });
 
-export function createBot({ token, store, botId, username = '', publicUrl = '', apiBase = 'https://api.telegram.org', log = console }) {
+export function createBot({ token, store, botId, username = '', publicUrl = '', apiBase = 'https://api.telegram.org', log = console, ledger = null }) {
   const stop = new AbortController();
   const state = { username, connected: false, error: '' };
   let pausedUntil = 0, draining = null, polling = null, timer;
@@ -31,13 +31,21 @@ export function createBot({ token, store, botId, username = '', publicUrl = '', 
   }
   const send = (chatId, text) => call('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
 
+  /** Tin mẫu của nút kiểm tra: bot kế toán cũng trả lời thử, để thấy hai bot còn nối với nhau. */
+  async function sendTest(chatId, text, amount) {
+    const sent = await send(chatId, text);
+    store.addLedgerJobs(ledger?.jobs({ target: chatId, tx_ref: 'test', tx_amount: amount }, sent) ?? []);
+    ledger?.drain();
+  }
+
   async function drainOnce() {
     for (let rows; !stop.signal.aborted && Date.now() >= pausedUntil && (rows = store.due(botId, Date.now())).length;) {
       for (const m of rows) {
         if (stop.signal.aborted) return;
         try {
-          await send(m.target, m.text);
-          store.markSent(m.id);
+          const sent = await send(m.target, m.text);
+          store.markSent(m.id, ledger?.jobs(m, sent));
+          ledger?.drain();
         } catch (e) {
           if (stop.signal.aborted) return;
           if (e.params?.migrate_to_chat_id) {
@@ -155,7 +163,7 @@ export function createBot({ token, store, botId, username = '', publicUrl = '', 
   }
 
   return {
-    state, drain, handleUpdate, lookup, send, call,
+    state, drain, handleUpdate, lookup, send, sendTest, call,
     start() {
       polling = poll();
       timer = setInterval(drain, 1000);
