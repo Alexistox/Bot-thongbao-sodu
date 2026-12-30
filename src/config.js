@@ -15,7 +15,7 @@ export function loadConfig(env = process.env) {
   };
   const errors = [];
   if (!/^https?:\/\/[^/]+$/.test(config.publicUrl)) errors.push('PUBLIC_URL phải có dạng https://ten-mien (không kèm đường dẫn)');
-  if (config.adminPassword.length < 12) errors.push('ADMIN_PASSWORD phải có ít nhất 12 ký tự');
+  if (config.adminPassword.length < 8) errors.push('ADMIN_PASSWORD phải có ít nhất 8 ký tự');
   if (!Number.isInteger(config.port)) errors.push('PORT không hợp lệ');
   if (!(config.maxSkew > 0)) errors.push('SEPAY_MAX_SKEW không hợp lệ');
   if (config.ledgerUrls.some((u) => !/^http:\/\/127\.0\.0\.1:\d+\/\S*$/.test(u))) errors.push('LEDGER_URLS chỉ nhận địa chỉ trong máy, dạng http://127.0.0.1:cổng/notice');
